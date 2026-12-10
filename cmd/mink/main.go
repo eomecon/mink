@@ -1,0 +1,16 @@
+// Command mink is the agent-facing CLI for the mink library.
+//
+// It is a shell only: argument parsing and a single JSON object on stdout. The
+// library in the repository root does the work.
+package main
+
+import (
+	"os"
+
+	"github.com/eomecon/mink/internal/cli"
+)
+
+func main() {
+	app := cli.New(os.Stdout, os.Stderr, "")
+	os.Exit(app.Run(os.Args[1:]))
+}
