@@ -347,7 +347,7 @@ read only when connecting.`,
 	cmd.Flags().StringVar(&tlsMode, "tls", "", "TLS mode, one of: "+strings.Join(mink.TLSModes(), ", ")+" (default "+mink.DefaultTLS+")")
 	cmd.Flags().StringVar(&sshAlias, "ssh", "", "ssh config Host alias; when set, HostName/Port/User/IdentityFile/ProxyJump come from it")
 	cmd.Flags().StringVar(&sshHost, "ssh-host", "", "jump host name or address; overrides the alias HostName")
-	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "jump host SSH port (default 22)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "jump host SSH port (default 22; an ssh config alias's Port wins when this is unset)")
 	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "jump host user; overrides the alias User")
 	cmd.Flags().StringVar(&sshIdentity, "ssh-identity", "", "private key file; overrides the alias IdentityFile")
 	cmd.Flags().StringVar(&sshPassEnv, "ssh-passphrase-env", "", "environment variable that holds the key passphrase or SSH password; the value itself is never stored")

@@ -504,7 +504,7 @@ func TestSSHBlockIsNormalizedAndStored(t *testing.T) {
 	if ds.SSH == nil {
 		t.Fatal("ssh block was dropped")
 	}
-	if ds.SSH.Alias != "prod-bastion" || ds.SSH.Port != 22 || ds.SSH.Auth != "password" || ds.SSH.HostKeyCheck != "none" {
+	if ds.SSH.Alias != "prod-bastion" || ds.SSH.Port != 0 || ds.SSH.Auth != "password" || ds.SSH.HostKeyCheck != "none" {
 		t.Errorf("ssh = %+v", ds.SSH)
 	}
 

@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -63,6 +64,119 @@ func splitHostPort(t *testing.T, addr string) (string, int) {
 		t.Fatalf("port %q: %v", portText, err)
 	}
 	return host, port
+}
+
+// writeSSHConfig adds a ~/.ssh/config inside an sshUserHome directory.
+func writeSSHConfig(t *testing.T, home, config string) {
+	t.Helper()
+	path := filepath.Join(home, ".ssh", "config")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
+	}
+}
+
+// closedAddr returns a loopback address that refuses connections.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
+}
+
+// TestDatasourceAddSSHOmitsUnsetPort is the storage half of the port bug: an
+// unset --ssh-port must not be written as 22, otherwise it shadows the alias.
+func TestDatasourceAddSSHOmitsUnsetPort(t *testing.T) {
+	userHome := sshUserHome(t, "")
+	writeSSHConfig(t, userHome, "Host jump\n  HostName bastion.internal\n  Port 2222\n  User deploy\n")
+	home := t.TempDir()
+
+	code, stdout, stderr := run(t, home,
+		"datasource", "add",
+		"--name", "j",
+		"--type", "mysql",
+		"--host", "db.internal",
+		"--password-env", "DB_PASS",
+		"--ssh", "jump",
+	)
+	if code != 0 {
+		t.Fatalf("add exit = %d\n%s%s", code, stdout, stderr)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, "datasources.json"))
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	var payload struct {
+		DataSources []map[string]json.RawMessage `json:"datasources"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("parse store: %v", err)
+	}
+	if len(payload.DataSources) != 1 {
+		t.Fatalf("datasources = %d, want 1", len(payload.DataSources))
+	}
+	var sshBlock map[string]json.RawMessage
+	if err := json.Unmarshal(payload.DataSources[0]["ssh"], &sshBlock); err != nil {
+		t.Fatalf("ssh block: %v", err)
+	}
+	if _, ok := sshBlock["port"]; ok {
+		t.Fatalf("stored ssh block has a port field; it would shadow the alias:\n%s", raw)
+	}
+	var alias string
+	if err := json.Unmarshal(sshBlock["alias"], &alias); err != nil || alias != "jump" {
+		t.Fatalf("alias = %q (%v), want jump", alias, err)
+	}
+
+	// show must not invent one either.
+	code, stdout, _ = run(t, home, "datasource", "show", "j")
+	if code != 0 {
+		t.Fatalf("show exit = %d\n%s", code, stdout)
+	}
+	env := envelope(t, stdout)
+	data, _ := env["data"].(map[string]any)
+	ds, _ := data["datasource"].(map[string]any)
+	shown, _ := ds["ssh"].(map[string]any)
+	if _, ok := shown["port"]; ok {
+		t.Errorf("show invents an ssh port: %v", shown)
+	}
+}
+
+// TestDatasourceTestUsesAliasPort is the end-to-end regression: the tunnel must
+// be built against the alias's Port, not 22. The data source target refuses
+// connections, so reaching the bastion at its real port reports /forward;
+// dialing port 22 instead would report /dial.
+func TestDatasourceTestUsesAliasPort(t *testing.T) {
+	srv := sshtest.Start(t, sshtest.Options{Password: "bastion-password"})
+	t.Cleanup(srv.Close)
+	userHome := sshUserHome(t, srv.KnownHostsLine())
+	bastionHost, bastionPort := splitHostPort(t, srv.Addr)
+	writeSSHConfig(t, userHome, fmt.Sprintf("Host jump\n  HostName %s\n  Port %d\n  User tester\n", bastionHost, bastionPort))
+
+	home := t.TempDir()
+	t.Setenv("SSH_PASS", "bastion-password")
+	t.Setenv("DB_PASS", "db-secret")
+	dbHost, dbPort := splitHostPort(t, closedAddr(t))
+	code, stdout, stderr := run(t, home,
+		"datasource", "add",
+		"--name", "j",
+		"--type", "mysql",
+		"--host", dbHost,
+		"--port", strconv.Itoa(dbPort),
+		"--password-env", "DB_PASS",
+		"--ssh", "jump",
+		"--ssh-auth", "password",
+		"--ssh-passphrase-env", "SSH_PASS",
+	)
+	if code != 0 {
+		t.Fatalf("add exit = %d\n%s%s", code, stdout, stderr)
+	}
+
+	code, stdout, _ = run(t, home, "datasource", "test", "j")
+	assertTunnelEnvelope(t, code, stdout, "forward")
 }
 
 // TestDatasourceSSHIsStoredAndShown covers the storage shape: the tunnel block

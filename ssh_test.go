@@ -340,6 +340,54 @@ func TestSSHConfigUsesHomeDirectory(t *testing.T) {
 	}
 }
 
+// TestSSHConfigAliasPortIsUsedWithoutExplicitPort is the regression for the
+// stored default port: with no --ssh-port, an alias's Port must survive into
+// the resolved endpoint instead of being shadowed by 22.
+func TestSSHConfigAliasPortIsUsedWithoutExplicitPort(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	config := "Host jump\n  HostName 127.0.0.1\n  Port 2222\n  User deploy\n"
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(config), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	endpoint, _, err := resolveSSH(SSH{Alias: "jump", Home: home})
+	if err != nil {
+		t.Fatalf("resolveSSH: %v", err)
+	}
+	if endpoint.Port != 2222 {
+		t.Fatalf("endpoint port = %d, want the alias port 2222 (not the default 22)", endpoint.Port)
+	}
+	if endpoint.Host != "127.0.0.1" || endpoint.User != "deploy" {
+		t.Errorf("endpoint = %+v", endpoint)
+	}
+}
+
+// TestSSHExplicitPortOverridesAliasPort keeps the override order: an explicit
+// --ssh-port beats the alias even when the alias names a different port.
+func TestSSHExplicitPortOverridesAliasPort(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	config := "Host jump\n  HostName 127.0.0.1\n  Port 22\n  User deploy\n"
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(config), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	endpoint, _, err := resolveSSH(SSH{Alias: "jump", Port: 2222, Home: home})
+	if err != nil {
+		t.Fatalf("resolveSSH: %v", err)
+	}
+	if endpoint.Port != 2222 {
+		t.Fatalf("endpoint port = %d, want the explicit 2222", endpoint.Port)
+	}
+}
+
 // TestSSHDefaults pins the default port and auth policy.
 func TestSSHDefaults(t *testing.T) {
 	endpoint, _, err := resolveSSH(SSH{Host: "db.internal", User: "app", Home: t.TempDir()})

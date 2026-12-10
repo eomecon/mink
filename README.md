@@ -485,8 +485,9 @@ mink datasource add --name prod --type mysql --host db.internal \
 
 `--ssh <alias>` 复用该 Host 块的 HostName / Port / User / IdentityFile / ProxyJump；
 显式字段 `--ssh-host`、`--ssh-port`、`--ssh-user`、`--ssh-identity`、`--ssh-proxy-jump`
-逐个覆盖。不填 alias 时不读 `~/.ssh/config`。`ProxyJump` 支持多跳，按 ssh config 的
-链式语义逐跳连接，每一跳独立做认证与主机密钥校验。
+逐个覆盖。不填 alias 时不读 `~/.ssh/config`。记录里只写显式指定的值：没给
+`--ssh-port` 就不写 `port`，连接时先取 alias 的 Port，再兜底成 22。`ProxyJump` 支持
+多跳，按 ssh config 的链式语义逐跳连接，每一跳独立做认证与主机密钥校验。
 
 认证由 `--ssh-auth` 选择：`key`（默认，用 IdentityFile，或 `~/.ssh/id_ed25519`、
 `id_ecdsa`、`id_rsa`）、`agent`（走 `SSH_AUTH_SOCK`）、`password`。密钥口令与 SSH 密码

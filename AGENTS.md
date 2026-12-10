@@ -99,6 +99,10 @@ go test ./...
   值放进运行时 `SSH.Secret`；没有 `--ssh-password`，库里没有明文字段，show/list 只输出
   `output.DataSourceSSH`（无 secret）。`~/.ssh/config` 只在填了 `Alias` 时读取，显式
   字段逐个覆盖。
+- **存储只保留显式值**：tunnel 记录里 port 0 与空字符串表示“未指定”，默认值只在
+  `resolveSSH`/`finishEndpoint` 阶段兜底。不要在 `normalizeSSH` 里写默认端口——存进去
+  的 22 会盖掉 alias 的 Port。将来任何能从 ssh config 取值的字段（如 IdentityAgent）
+  都必须遵守这条。
 - **失败只有一个 code**：`ssh_tunnel_failed`，message 带阶段（`config`/`resolve`/`dial`/
   `handshake`/`auth`/`hostkey`/`forward`），退出码 1。建好隧道后先做一次探测连接，把
   “目标不可达”归到 `forward`，不要让驱动报成 `connect_failed`。

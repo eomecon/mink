@@ -161,6 +161,10 @@ func (e *NotFoundError) Error() string { return fmt.Sprintf("datasource: %q not 
 
 // SSH is the stored jump-host configuration. It keeps the *name* of the
 // environment variable holding a passphrase or password, never the value.
+//
+// A zero port and empty strings mean "not specified": defaults come from the
+// ssh config alias and, failing that, from the resolver. Nothing in this
+// record should carry a default that could shadow the alias.
 type SSH struct {
 	Alias         string `json:"alias,omitempty"`
 	Host          string `json:"host,omitempty"`
@@ -487,10 +491,14 @@ func normalizeSSH(ds *Spec) error {
 	if ssh.Alias == "" && ssh.Host == "" {
 		return &InvalidError{Msg: "ssh needs --ssh <alias> or --ssh-host"}
 	}
-	if ssh.Port == 0 {
-		ssh.Port = 22
-	}
-	if ssh.Port < 1 || ssh.Port > 65535 {
+	// Storage keeps only what the caller specified: port 0 and empty strings
+	// mean "not set" and are resolved when connecting (ssh config first, then
+	// the built-in default). Never write a default here: a stored 22 would
+	// shadow the alias's Port. auth and host_key_check have no ssh config
+	// counterpart today, so their defaults are harmless, but any future field
+	// that can come from ssh config (IdentityAgent and the like) must keep the
+	// same rule.
+	if ssh.Port != 0 && (ssh.Port < 1 || ssh.Port > 65535) {
 		return &InvalidError{Msg: fmt.Sprintf("ssh port %d is out of range 1-65535", ssh.Port)}
 	}
 	if ssh.PassphraseEnv != "" && !validEnvName(ssh.PassphraseEnv) {
