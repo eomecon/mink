@@ -12,8 +12,9 @@ go test ./...
 
 - Go 版本下限由 `go.mod` 的 `go` 指令决定（目前 1.27，`modernc.org/sqlite`
   自身要求 1.26）；不要为了用新语法随手抬高它。
-- 直接依赖只有四个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
-  `modernc.org/sqlite`、`github.com/go-sql-driver/mysql`。加新依赖前先问：能不能用
+- 直接依赖只有五个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
+  `modernc.org/sqlite`、`github.com/go-sql-driver/mysql`、
+  `github.com/ClickHouse/clickhouse-go/v2`。加新依赖前先问：能不能用
   标准库做。
 - 不要引入 viper 或第二个 CLI 框架；flag 解析与命令树都在 cobra/pflag 里完成。
 - 测试只用 `:memory:` SQLite 和 `t.TempDir()` 下的临时文件，不连真实数据库服务，
@@ -30,7 +31,8 @@ go test ./...
 | `driver/sqlite` | 只做注册（`TimeHintUTC`）与 DSN 拼装，`init()` 注册 `sqlite` / `sqlite3` |
 | `driver/mysql` | MySQL 协议驱动的注册与 DSN 拼装（parseTime / interpolateParams / charset / TLS），服务 mysql、mariadb、tidb 等别名 |
 | `driver/pg` | PostgreSQL 协议驱动的注册（`TimeHintDeclared`）与连接配置（pgx stdlib、sslmode 映射、固定 libpq 凭据来源），服务 postgres、cockroachdb、yugabytedb 等别名 |
-| `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、连接参数校验、密码环境变量解析 |
+| `driver/clickhouse` | ClickHouse 驱动的注册（`TimeHintUTC` + `DateTypes` + 嵌套类型判定）与连接配置（native / HTTP 协议切换、TLS 开关、settings 透传） |
+| `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、每类型可用的 TLS 模式、连接参数校验、密码环境变量解析 |
 | `internal/output` | 输出契约：信封结构、JSON 编码、错误码 |
 | `internal/cli` | cobra 命令树、flag 校验、把库结果交给 output |
 | `cmd/mink` | 只有 `main`，注册驱动（blank import），调用 `cli.App.Run` 并 `os.Exit` |
@@ -46,7 +48,7 @@ go test ./...
   `PasswordEnv` 读取，库层收到的始终是已解析的值。
 - **通用代码里不出现引擎名分支**：`mink` 与 `internal/` 不许有 `if type == "mysql"`
   这类判断，引擎知识只放 `driver/<engine>`；类型目录（`internal/datasource`）只存
-  数据（名字、驱动、kind、默认端口）。
+  数据（名字、驱动、kind、默认端口、该类型可表达的 TLS 模式）。
 - `internal/` 的生产代码不许 import 任何驱动包；驱动只在 `cmd/mink` 里 blank import
   注册（`internal/cli` 的测试文件为了端到端覆盖可以 blank import，见文件内注释）。
 - 不要加 MCP、UI、结果落盘、analytics、加密存储。
@@ -65,47 +67,69 @@ go test ./...
 - CLI 里一条命令一个文件/一个构造函数，构造函数叫 `xxxCmd()`；用法字符串提成
   `usageXxx` 常量，错误信息里复用，保证“报错时给出的用法”和 help 里一致。
 - 值规范化只有一个入口：`mink.NormalizeColumnValue`（不知道声明类型时用
-  `mink.NormalizeValue`，它等价于声明类型为空）；列类型名与编码只由
-  `mink.ColumnTypeName` / `mink.ColumnEncoding` 决定。不要在命令层或驱动层再做一次
-  类型转换。
+  `mink.NormalizeValue`，它等价于声明类型为空）。需要驱动的完整形状规则时用
+  `mink.NormalizeColumnValueWithShape`，列类型名与编码只由
+  `mink.ColumnTypeName` / `mink.ColumnEncoding`（带形状时是
+  `mink.ColumnEncodingWithShape`）决定。不要在命令层或驱动层再做一次类型转换。
 - 测试函数名描述行为（`TestStopsAtFirstErrorAndSkipsRest`），不用 `Test1` 之类的编号。
 
 ## 新增驱动 checklist
 
-以 MySQL 驱动为样板，新增 PostgreSQL / ClickHouse 时按顺序改这几处：
+以 ClickHouse 驱动（最近一次新增）为样板，新增其它驱动时按顺序改这几处：
 
 1. **注册**：新建 `driver/<engine>/<engine>.go`，在 `init()` 里调用
-   `mink.Register(mink.Driver{Type: ..., Open: open})`。`Open` 只负责把 `mink.Spec`
-   变成驱动配置并打开一个句柄，然后 `SetMaxOpenConns(1)`。MySQL 用 `sql.Open`；
-   PostgreSQL 用 `pgx.ParseConfig` + `stdlib.OpenDB(*cfg)`，避免二次解析和二次读环境。
-2. **DSN / 配置与 TLS 映射**：连接串构造、TLS 映射、非法组合报错都留在
+   `mink.Register(mink.Driver{Type: ..., Open: open, ValueShape: shape})`。`Open` 只负责把
+   `mink.Spec` 变成驱动配置并打开一个句柄，然后 `SetMaxOpenConns(1)` /
+   `SetMaxIdleConns(1)` / `SetConnMaxLifetime(0)`。MySQL 用 `sql.Open`；PostgreSQL 用
+   `pgx.ParseConfig` + `stdlib.OpenDB(*cfg)`；ClickHouse 用 `clickhouse.OpenDB(*Options)`，
+   避免 DSN 二次解析。形状规则（`ValueShape`）提成包级导出变量，测试与注册共用一份。
+2. **DSN / 配置与 TLS 映射**：连接串构造、协议切换、TLS 映射、非法组合报错都留在
    `driver/<engine>`；通用代码只认 `mink.Spec` 的字段和 `mink.TLS*` 常量。驱动必须
-   拒绝自己表达不了的 TLS 模式，不许静默降级。PostgreSQL 的 `skip-verify` 只能映射成
+   拒绝自己表达不了的 TLS 模式，不许静默降级。PostgreSQL 的 `skip-verify` 映射成
    `sslmode=require`（加密、不校验证书），并应把 `sslrootcert`/`sslcert`/`sslkey`/
-   `passfile` 显式置空，防止本机 libpq 环境或 `~/.pgpass` 改变信任链。
+   `passfile` 显式置空，防止本机 libpq 环境或 `~/.pgpass` 改变信任链。ClickHouse 的 TLS
+   只有开/关：`skip-verify` → 加密不校验证书（README 要写明不安全），`verify-full` →
+   加密并校验证书链与主机名，`preferred` 没有等价语义，返回 `invalid_argument`。
+   协议变体的接口默认端口（ClickHouse HTTP 8123）跟协议切换一起留在驱动，类型默认端口
+   仍只写类型目录。
 3. **类型目录**：在 `internal/datasource` 的 `types` 表里加条目（名字、驱动、
-   `Kind`、默认端口），按名字排序。默认端口只写在这里，不写进驱动；同协议别名指向
-   同一个驱动。
+   `Kind`、默认端口、可选 `TLSModes`），按名字排序。`TLSModes` 为 nil 表示接受
+   `mink.TLSModes` 全集；驱动表达不了某个模式时在这里收窄，`datasource add` 会在保存前
+   返回 `invalid_argument`，而不是等到连接时才失败。同协议别名指向同一个驱动。
 4. **类型保真**：先确认 `Rows.ColumnTypes()` 的 `DatabaseTypeName()` 在驱动的
-   database/sql 适配层给出什么名字（pgx stdlib 对已知 OID 给大写类型名，未知 OID 给
-   数字）。二进制类型要加进 `values.go` 的 `isBinaryType`（PostgreSQL 是 `BYTEA`）。
-   值可能是 `time.Time`、`[]byte`、字符串或 `driver.Valuer`：日期/时间的成形方式由
-   驱动在 `Register` 时声明的 `TimeHint` 决定——列类型可信的库用 `TimeHintDeclared`
-   （PostgreSQL 的 DATE/TIMESTAMP/TIMESTAMPTZ 分开成形），不强制列类型的库用
-   `TimeHintUTC`（SQLite 一律输出带 `Z` 的 UTC 瞬时）。具体格式化放进 root package 的
-   `NormalizeColumnValue`，普通数值/文本保持 `NormalizeValue` 的行为；不要把引擎分支
-   写进 `values.go`。输出契约（信封字段、`version`、`--full/--preview`、`skipped`、
-   `a#2`、Base64 标记）不许改。
+   database/sql 适配层给出什么名字（pgx stdlib 给大写类型名；clickhouse-go 给
+   `UInt64`、`Decimal(38, 9)`、`Nullable(Int32)` 这类 ClickHouse 类型语法）。
+   - **值的 Go 形状**要按驱动实际返回的类型核对：ClickHouse 的窄整数是 `int8`…`uint32`，
+     `Int128`/`Int256` 是 `big.Int`，`Decimal` 经 `driver.Valuer` 变成字符串，嵌套类型是
+     带类型的切片/map。宽整数一律十进制字符串，绝不经过 `float64`；新的整数宽度只需
+     在 `values.go` 的规范化 switch 里加 case。
+   - **时间**由驱动注册的 `ValueShape` 决定：`TimeHintUTC` 输出带 `Z` 的 UTC 瞬时；
+     `TimeHintDeclared` 让声明类型挑形状（PostgreSQL 的 DATE/TIMESTAMP/TIMESTAMPTZ）。
+     声明类型可信但需要“日期只要日期”的库，把类型名放进 `DateTypes`（ClickHouse 的
+     `Date`/`Date32`），这样 `TimeHintUTC` 下 DATETIME 类列仍是瞬时；SQLite 不声明
+     `DateTypes`，所以它的 `DATE` 列不会被吞掉时间。
+   - **嵌套类型**统一输出紧凑 JSON 文本，并在 `cols` 第三项标 `EncodingJSON`。驱动提供
+     `NestedType` 谓词（ClickHouse 认 `Array(`/`Map(`/`Tuple(`，并剥掉
+     `Nullable`/`LowCardinality` 包装），root package 只负责反射递归成 JSON；不要在
+     `values.go` 写引擎分支或引擎类型名。`[]byte` 是陷阱：`Array(UInt8)` 的 Go 值就是
+     `[]byte`，嵌套判定必须优先于 Base64 判定。
+   - 输出契约（信封字段、`version`、`--full/--preview`、`skipped`、`a#2`、Base64 标记）
+     不许改；新增第三个编码标记 `json` 是唯一扩展。
+   - 驱动不报告 affected rows 时 `count` 保持 0（ClickHouse 写语句如此），README 与
+     `sql execute --help` 要写明这不代表没写入。
 5. **CLI**：`datasource add` 的 `--type` 帮助由类型目录自动生成，无需手写；如果新驱动
    需要新 flag，先问能否用 `--property` 表达。凭证仍然只走 `--password-env`，永远
    不加 `--password`。
-6. **测试**：驱动配置 / DSN / TLS 表驱动测试 + 值编码表驱动测试（可用驱动的类型库
-   直接解码，如 `pgtype.Map`）+ 缺凭证的信封测试 + 更新类型目录、`mink version`、
-   `datasource add --help` 这三处断言；真实服务器只放 gated 集成测试（环境变量
-   `MINK_TEST_<ENGINE>_DSN` 未设置时 `t.Skip`）。
-7. **文档**：README 的支持矩阵、TLS 说明与“明确不做”清单；AGENTS 的分层表与本
-   checklist；CHANGELOG 加一条。`go build ./...`、`go vet ./...`、
-   `go test ./... -count=1`、`gofmt -l .` 全绿才算完成。
+6. **测试**：驱动配置 / DSN / TLS 表驱动测试 + 值成形表驱动测试（用驱动实际返回的 Go
+   值；可用 `pgtype.Map` 这类类型库解码，ClickHouse 则直接构造
+   `uint64`/`big.Int`/`[]byte`/`map` 形状并走 `NormalizeColumnValueWithShape`）+
+   一个 fake driver 的端到端信封测试（证明 `cols` 第三项与 `Result.Rows` 的接线）+
+   缺凭证的信封测试 + 更新类型目录、`mink version`、`datasource add --help` 这三处
+   断言；真实服务器只放 gated 集成测试（环境变量 `MINK_TEST_<ENGINE>_DSN` 未设置时
+   `t.Skip`）。
+7. **文档**：README 的支持矩阵、TLS 说明、`count` 语义、嵌套类型是 JSON 的决定与
+   “明确不做”清单；AGENTS 的分层表与本 checklist；CHANGELOG 加一条。`go build ./...`、
+   `go vet ./...`、`go test ./... -count=1`、`gofmt -l .` 全绿才算完成。
 
 ## 改动的边界
 

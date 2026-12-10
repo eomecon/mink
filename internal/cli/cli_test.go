@@ -12,6 +12,7 @@ import (
 
 	// The test binary registers the real drivers. Production registration is
 	// the entry point's job (cmd/mink); internal/cli itself imports no driver.
+	_ "github.com/eomecon/mink/driver/clickhouse"
 	_ "github.com/eomecon/mink/driver/mysql"
 	_ "github.com/eomecon/mink/driver/pg"
 	_ "github.com/eomecon/mink/driver/sqlite"
@@ -267,7 +268,7 @@ func TestVersion(t *testing.T) {
 		t.Errorf("data = %v", data)
 	}
 	drivers := data["drivers"].([]any)
-	want := []string{"mysql", "postgres", "sqlite", "sqlite3"}
+	want := []string{"clickhouse", "mysql", "postgres", "sqlite", "sqlite3"}
 	if len(drivers) != len(want) {
 		t.Fatalf("drivers = %v, want %v", drivers, want)
 	}
@@ -424,6 +425,59 @@ func TestPostgresMissingCredential(t *testing.T) {
 	}
 }
 
+// TestClickHouseDatasourceEnvelope covers the ClickHouse type: port 9000, the
+// protocol property, and the one TLS mode its driver cannot express.
+func TestClickHouseDatasourceEnvelope(t *testing.T) {
+	home := t.TempDir()
+	code, stdout, _ := run(t, home, "datasource", "add", "--name", "ch", "--type", "clickhouse",
+		"--host", "127.0.0.1", "--property", "protocol=http")
+	if code != 0 {
+		t.Fatalf("add exit = %d\n%s", code, stdout)
+	}
+	ds := envelope(t, stdout)["data"].(map[string]any)["datasource"].(map[string]any)
+	if ds["port"].(float64) != 9000 || ds["tls"] != "disable" {
+		t.Errorf("defaults = %v", ds)
+	}
+	if props, ok := ds["props"].(map[string]any); !ok || props["protocol"] != "http" {
+		t.Errorf("props = %v", ds["props"])
+	}
+
+	code, stdout, _ = run(t, home, "sql", "execute", "--datasource", "ch", "--command", "select 1")
+	if code != 1 {
+		t.Fatalf("execute exit = %d, want 1\n%s", code, stdout)
+	}
+	if got := envelope(t, stdout)["error"].(map[string]any)["code"]; got != "missing_credential" {
+		t.Errorf("code = %v, want missing_credential", got)
+	}
+
+	code, stdout, _ = run(t, home, "datasource", "add", "--name", "nope", "--type", "clickhouse",
+		"--host", "127.0.0.1", "--tls", "preferred")
+	if code != 1 {
+		t.Fatalf("preferred tls exit = %d, want 1\n%s", code, stdout)
+	}
+	errObj := envelope(t, stdout)["error"].(map[string]any)
+	if errObj["code"] != "invalid_argument" {
+		t.Errorf("code = %v, want invalid_argument", errObj["code"])
+	}
+	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "disable, skip-verify, verify-full") {
+		t.Errorf("message = %q, want the modes this driver can express", msg)
+	}
+}
+
+// TestSQLExecuteHelpExplainsCount keeps the zero-count caveat discoverable.
+func TestSQLExecuteHelpExplainsCount(t *testing.T) {
+	code, stdout, _ := run(t, t.TempDir(), "sql", "execute", "--help")
+	if code != 0 {
+		t.Fatalf("help exit = %d\n%s", code, stdout)
+	}
+	if !strings.Contains(stdout, "count may be 0 even when the statement wrote data") {
+		t.Errorf("help does not explain the zero count:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, `"json"`) {
+		t.Errorf("help does not mention the nested JSON encoding:\n%s", stdout)
+	}
+}
+
 // TestDatasourceAddRejectsTLSModeNotInCatalog keeps a PostgreSQL sslmode name
 // out of --tls: require is the driver's mapping, not a mink mode.
 func TestDatasourceAddRejectsTLSModeNotInCatalog(t *testing.T) {
@@ -449,6 +503,7 @@ func TestDatasourceAddHelpListsTypes(t *testing.T) {
 		t.Fatalf("help exit = %d\n%s", code, stdout)
 	}
 	for _, want := range []string{
+		"clickhouse (9000)",
 		"mysql (3306)", "mariadb (3306)", "tidb (4000)", "greatsql (3306)",
 		"starrocks (9030)", "doris (9030)", "oceanbase (2881)", "sqlite (file)",
 		"postgres (5432)", "postgresql (5432)", "pgsql (5432)",

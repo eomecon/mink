@@ -138,8 +138,9 @@ func (a *App) datasourceAddCmd() *cobra.Command {
 
 File types (sqlite, sqlite3) need --path; relative paths are resolved to
 absolute ones so later runs from another directory still reach the same file.
-Network types (the MySQL and PostgreSQL protocol families) need --host and take
---port, --username, --password-env, --database, --tls and --property.
+Network types (the MySQL and PostgreSQL protocol families, and ClickHouse) need
+--host and take --port, --username, --password-env, --database, --tls and
+--property.
 
 The password itself is never accepted on the command line: --password-env names
 an environment variable, and the value is read only when connecting.`,

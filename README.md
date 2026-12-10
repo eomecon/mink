@@ -1,8 +1,8 @@
 # mink
 
 面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
-MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、Doris、OceanBase）与
-PostgreSQL 协议家族（PostgreSQL、CockroachDB、YugabyteDB）。
+ClickHouse、MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、Doris、
+OceanBase）与 PostgreSQL 协议家族（PostgreSQL、CockroachDB、YugabyteDB）。
 
 mink 的消费者是 agent，不是人。所以 `--help` 和输出格式优先于人类手感：每次运行在
 stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，进程退出码等于
@@ -59,6 +59,7 @@ go install github.com/eomecon/mink/cmd/mink@latest
 
 | `--type` | 驱动 | 默认端口 | 说明 |
 | --- | --- | --- | --- |
+| `clickhouse` | `clickhouse` | 9000 | ClickHouse native；`--property protocol=http` 走 HTTP 8123 |
 | `mysql` | `mysql` | 3306 | MySQL |
 | `mariadb` | `mysql` | 3306 | MariaDB |
 | `greatsql` | `mysql` | 3306 | GreatSQL |
@@ -92,9 +93,16 @@ PostgreSQL 的 `require` 拼写，它和 `skip-verify` 落点相同。驱动会�
 `sslcert`、`sslkey`、`passfile` 固定为空，避免本机 libpq 环境变量或 `~/.pgpass`
 改变信任链或补上调用方没有配置的客户端证书。
 
+ClickHouse 的 TLS 只有开和关：`disable` → 不加密；`verify-full` → 加密，并用系统根证书
+校验证书链与主机名；`skip-verify` → 加密但不校验证书，**这不安全**，只有在你信任网络
+路径（或服务器证书不受公共 CA 签发）时使用。`preferred` 在 ClickHouse 没有等价语义，
+驱动显式返回 `invalid_argument`，不会静默降级成明文；`datasource add` 也会在保存前
+拒绝它。
+
 本机没有 Docker 也能开发：单元测试不连真实服务器；只有设置了 `MINK_TEST_MYSQL_DSN`
 时 `driver/mysql` 的集成测试才运行，只有设置了 `MINK_TEST_PG_DSN` 时 `driver/pg`
-的集成测试才运行，否则 `t.Skip`。
+的集成测试才运行，只有设置了 `MINK_TEST_CLICKHOUSE_DSN` 时 `driver/clickhouse` 的
+集成测试才运行，否则 `t.Skip`。
 
 ## 示例
 
@@ -111,6 +119,11 @@ mink datasource add --name app --type mysql --host 127.0.0.1 \
 export PG_PASSWORD='...'
 mink datasource add --name pg --type postgres --host 127.0.0.1 \
   --username app --password-env PG_PASSWORD --database app --tls verify-full
+
+# 1d. 保存一个 ClickHouse 数据源；protocol=http 时改走 HTTP 接口（默认 8123）
+export CH_PASSWORD='...'
+mink datasource add --name ch --type clickhouse --host 127.0.0.1 \
+  --username default --password-env CH_PASSWORD --database app --tls verify-full
 
 # 2. 一次运行里按序建表、写入；出错就停，不重放
 mink sql execute --datasource local \
@@ -234,15 +247,35 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 - **PostgreSQL 数组是文本**：`int4[]`、`text[]` 等按 `{1,2,3}` 输出，不转成 Go 切片
   再编码；`json`/`jsonb` 按服务器发来的原文输出，不解析、不重排；`uuid`、`inet`、
   `cidr`、`macaddr` 是原文字符串；`bytea` 走 Base64 并在 `cols` 第三项标 `base64`。
+- **ClickHouse 的类型保真**：`Int8`…`Int64`、`UInt8`…`UInt64`、`Int128`/`Int256`、
+  `UInt128`/`UInt256` 一律是十进制字符串；`UInt64` 上限 `18446744073709551615` 不经过
+  `float64`，逐位保留。`Decimal(P,S)` 是精确十进制文本（`123.456`、`0.000000001`），
+  不用科学计数法。`Float32`/`Float64` 用最短往返表示（`strconv.FormatFloat` 的 `'g'`，
+  `-1` 精度）。`Date`/`Date32` → `YYYY-MM-DD`；`DateTime`/`DateTime64(P)` → UTC 的
+  RFC3339Nano（`Z` 结尾），和 PostgreSQL 的 `timestamptz` 一致。`Nullable(T)` 的 NULL
+  仍是 JSON `null`，非空按 `T` 成形。`Enum8`/`Enum16`、`UUID`、`IPv4`/`IPv6`、
+  `FixedString` 是原文字符串。
+- **ClickHouse 的嵌套类型是 JSON 文本**：`Array(T)`、`Map(K,V)`、`Tuple(...)` 统一输出
+  紧凑 JSON 文本，并在 `cols` 第三项标 `json`，例如 `Array(UInt8)` → `"[1,2,3]"`、
+  `Map(String, UInt8)` → `"{\"a\":1}"`。这是对
+  [issue #3](https://github.com/eomecon/mink/issues/3) 里“按 ClickHouse 文本表示”的
+  收窄：ClickHouse 的文本表示要在这里重新实现一遍它的转义规则，收益不如直接给结构化
+  JSON，调用方解析也更省事。嵌套值内部的 `time.Time` 仍按 UTC RFC3339Nano 写成字符串，
+  `Nullable` 元素写成 `null`。
+- **ClickHouse 的 `count` 可能为 0**：驱动对 INSERT 不一定报告 affected rows，mink 取
+  驱动给的值，取不到时是 `0`。`count: 0` 不代表没写入，判断写入结果要看 `success` 或
+  另跑一条查询。
 - **二进制列输出 Base64**，并把编码写进 `cols` 的第三项：`["blob_col", "BLOB", "base64"]`。
-  `BLOB`/`BINARY`/`BIT`/`BYTEA` 都算二进制；非二进制列第三项是空串。
+  `BLOB`/`BINARY`/`BIT`/`BYTEA` 都算二进制；非二进制列第三项是空串。嵌套类型的标记是
+  `json`，不是 `base64`。
 - **列是三元组** `[name, declared_type, encoding]`，`declared_type` 取自驱动的
   `DatabaseTypeName()`；驱动没给类型时（例如 SQLite 表达式列）按第一个值嗅探成
   `INTEGER`/`REAL`/`TEXT`/`BLOB`，不会留空或写成 `unknown`。
 - **重复列名保留区分**：`select 1 as a, 2 as a, 3 as a` 得到 `a`、`a#2`、`a#3`，三列
   都在，不会互相覆盖。
 - **`count`**：无结果集的语句是受影响行数；查询是命中的总行数，即使 `rows` 被
-  `--preview` 截断也照实计数，所以 `len(rows) < count` 就是被截断了。
+  `--preview` 截断也照实计数，所以 `len(rows) < count` 就是被截断了。驱动不报告受影响
+  行数时 `count` 为 0（ClickHouse 的写语句常见）。
 - **`success` 同时是进程退出码**：0 成功，1 失败。
 - **错误也走同一个信封**：`{"success": false, "error": {"code": "...", "message": "..."}}`。
   语句失败的运行还会带上 `results`（含失败语句自己的 `error`）和 `skipped`
@@ -354,8 +387,9 @@ conn, err := mink.Open(ctx, mink.Spec{
 
 ## 明确不做
 
-- ClickHouse / DuckDB 等其它协议的驱动。驱动扩展点已经就位，
-  新增驱动的步骤见 [AGENTS.md](AGENTS.md) 的 checklist。
+- ClickHouse 的批量插入、`INSERT ... FORMAT` 原生格式、分布式表与集群管理命令；
+  DuckDB 等其它协议的驱动。驱动扩展点已经就位，新增驱动的步骤见
+  [AGENTS.md](AGENTS.md) 的 checklist。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
 - 密码落盘与静态加密、连接池调参、SSH 隧道。
@@ -376,6 +410,7 @@ go test ./...
 ```sh
 MINK_TEST_MYSQL_DSN='app:secret@tcp(127.0.0.1:3306)/app?tls=skip-verify' go test ./driver/mysql -count=1
 MINK_TEST_PG_DSN='postgres://app:secret@127.0.0.1:5432/app?sslmode=disable' go test ./driver/pg -count=1
+MINK_TEST_CLICKHOUSE_DSN='clickhouse://app:secret@127.0.0.1:9000/app' go test ./driver/clickhouse -count=1
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。

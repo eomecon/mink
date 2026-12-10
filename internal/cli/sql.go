@@ -47,9 +47,11 @@ func (a *App) sqlExecuteCmd() *cobra.Command {
 Each --command is one statement. Values come back as strings: integers, big
 integers and decimals are never rewritten by JSON number formatting, and binary
 columns are Base64 encoded with the encoding given as the third element of the
-column tuple. "count" is the number of rows affected for statements without a
-result set, and the total number of rows produced by a query even when "rows"
-was truncated by --preview.
+column tuple. Nested values (array, map, tuple) come back as compact JSON text
+with encoding "json". "count" is the number of rows affected for statements
+without a result set, and the total number of rows produced by a query even when
+"rows" was truncated by --preview. Some engines do not report affected rows for
+a write, so count may be 0 even when the statement wrote data.
 
 Exit code is 0 when success is true and 1 otherwise.`,
 		Example: `  mink sql execute --datasource local --command 'select 1 as id'

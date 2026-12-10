@@ -128,6 +128,7 @@ func TestTypeCatalog(t *testing.T) {
 		port   int
 		kind   datasource.Kind
 	}{
+		{"clickhouse", "clickhouse", 9000, datasource.KindNetwork},
 		{"mysql", "mysql", 3306, datasource.KindNetwork},
 		{"mariadb", "mysql", 3306, datasource.KindNetwork},
 		{"greatsql", "mysql", 3306, datasource.KindNetwork},
@@ -165,7 +166,7 @@ func TestTypeCatalog(t *testing.T) {
 		t.Errorf("TypeNames = %v, want %d entries", names, len(cases))
 	}
 	help := datasource.TypeHelp()
-	for _, want := range []string{"mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "postgres (5432)", "cockroachdb (5432)", "yugabytedb (5433)", "sqlite (file)"} {
+	for _, want := range []string{"clickhouse (9000)", "mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "postgres (5432)", "cockroachdb (5432)", "yugabytedb (5433)", "sqlite (file)"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("TypeHelp = %q, missing %q", help, want)
 		}
@@ -225,6 +226,11 @@ func TestAddRejectsBadRecords(t *testing.T) {
 			name: "network with unsupported tls",
 			spec: datasource.Spec{Name: "x", Type: "mysql", Host: "h", TLS: "require"},
 			want: "tls \"require\" is not supported",
+		},
+		{
+			name: "clickhouse without opportunistic tls",
+			spec: datasource.Spec{Name: "x", Type: "clickhouse", Host: "h", TLS: "preferred"},
+			want: "not supported by type \"clickhouse\"",
 		},
 		{
 			name: "network with path",

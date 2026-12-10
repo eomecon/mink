@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"database/sql/driver"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -16,17 +19,23 @@ import (
 // EncodingBase64 is the Cols encoding marker for binary columns.
 const EncodingBase64 = "base64"
 
-// Layouts for the date and time types PostgreSQL hands back as time.Time.
-// A plain timestamp carries no zone, so its layout has no suffix; a
-// timestamptz keeps whatever offset its value carries.
+// EncodingJSON is the Cols encoding marker for nested column types
+// (array, map and tuple). The value is compact JSON text: a structured shape
+// is more useful to a caller than re-implementing a server's text escaping.
+const EncodingJSON = "json"
+
+// Layouts for date and time values a driver hands back as time.Time. A plain
+// timestamp carries no zone, so its layout has no suffix; a zoned instant keeps
+// whatever offset its value carries.
 const (
 	dateLayout      = "2006-01-02"
 	timestampLayout = "2006-01-02T15:04:05.999999999"
 )
 
 // NormalizeValue renders a driver value the way the output contract requires:
-// numbers become strings (so 2^63-1 and decimals survive untouched), binary
-// data becomes Base64, and everything else stays JSON friendly.
+// numbers become strings (so 2^63-1, uint64's upper half and decimals survive
+// untouched), binary data becomes Base64, and everything else stays JSON
+// friendly.
 //
 // It returns the value to store and the column encoding that must be reported
 // in Cols[2]. current is the encoding already known for the column.
@@ -54,21 +63,62 @@ func NormalizeValue(v any, current string) (any, string) {
 // TimeHintUTC ignores the name: every time becomes an RFC3339Nano instant in
 // UTC, which is what SQLite needs and what MySQL always had.
 func NormalizeColumnValue(v any, declaredType string, hint TimeHint, current string) (any, string) {
-	return normalizeColumnValue(v, declaredType, hint, current, 0)
+	return NormalizeColumnValueWithShape(v, declaredType, ValueShape{TimeHint: hint}, current)
 }
 
-func normalizeColumnValue(v any, declaredType string, hint TimeHint, current string, depth int) (any, string) {
-	switch x := v.(type) {
-	case nil:
+// NormalizeColumnValueWithShape is NormalizeColumnValue plus the driver's full
+// ValueShape: declared date-only types and the nested-type predicate. The core
+// uses it for every value; drivers use it in tests to prove a shape without a
+// live server.
+func NormalizeColumnValueWithShape(v any, declaredType string, shape ValueShape, current string) (any, string) {
+	return normalizeColumnValue(v, declaredType, shape, current, 0)
+}
+
+func normalizeColumnValue(v any, declaredType string, shape ValueShape, current string, depth int) (any, string) {
+	if v == nil {
 		return nil, current
+	}
+	// A structured column type wins over the Go shape: an array of uint8 is a
+	// []byte, indistinguishable from a binary blob by type alone. The driver's
+	// predicate names those columns so they become JSON instead of Base64.
+	if shape.NestedType != nil && shape.NestedType(declaredType) {
+		return marshalNested(v)
+	}
+	switch x := v.(type) {
+	case int:
+		return strconv.Itoa(x), current
+	case int8:
+		return strconv.FormatInt(int64(x), 10), current
+	case int16:
+		return strconv.FormatInt(int64(x), 10), current
+	case int32:
+		return strconv.FormatInt(int64(x), 10), current
 	case int64:
 		return strconv.FormatInt(x, 10), current
+	case uint:
+		return strconv.FormatUint(uint64(x), 10), current
+	case uint8:
+		return strconv.FormatUint(uint64(x), 10), current
+	case uint16:
+		return strconv.FormatUint(uint64(x), 10), current
+	case uint32:
+		return strconv.FormatUint(uint64(x), 10), current
 	case uint64:
+		// Never through float64: 18446744073709551615 needs all 20 digits.
 		return strconv.FormatUint(x, 10), current
+	case float32:
+		return strconv.FormatFloat(float64(x), 'g', -1, 32), current
 	case float64:
 		return strconv.FormatFloat(x, 'g', -1, 64), current
 	case bool:
 		return strconv.FormatBool(x), current
+	case big.Int:
+		return x.String(), current
+	case *big.Int:
+		if x == nil {
+			return nil, current
+		}
+		return x.String(), current
 	case []byte:
 		if current == EncodingBase64 || !isText(x) {
 			return base64.StdEncoding.EncodeToString(x), EncodingBase64
@@ -77,15 +127,16 @@ func normalizeColumnValue(v any, declaredType string, hint TimeHint, current str
 	case string:
 		return x, current
 	case time.Time:
-		return formatTime(x, declaredType, hint), current
+		return formatTime(x, declaredType, shape), current
 	case driver.Valuer:
 		// Some drivers hand back a value type instead of a driver.Value.
-		// pgtype.Numeric is the important case: its Value() is the exact
-		// decimal text, including NaN and Infinity, so the number never
-		// passes through float64. Depth bounds a Valuer that returns itself.
+		// pgtype.Numeric and shopspring decimal.Decimal are the important
+		// cases: Value() is the exact decimal text, including NaN and
+		// Infinity, so the number never passes through float64. Depth bounds a
+		// Valuer that returns itself.
 		if depth < 2 {
 			if value, ok := valuerValue(x); ok {
-				return normalizeColumnValue(value, declaredType, hint, current, depth+1)
+				return normalizeColumnValue(value, declaredType, shape, current, depth+1)
 			}
 		}
 		return fmt.Sprint(x), current
@@ -94,14 +145,116 @@ func normalizeColumnValue(v any, declaredType string, hint TimeHint, current str
 	}
 }
 
-// formatTime renders a time.Time in the shape the driver's hint allows.
+// marshalNested renders a structured value as compact JSON text and marks the
+// column with EncodingJSON.
+func marshalNested(v any) (any, string) {
+	raw, err := json.Marshal(jsonValue(v))
+	if err != nil {
+		// Keep the envelope printable rather than failing the whole statement
+		// over one value the standard encoder cannot represent.
+		return fmt.Sprint(v), EncodingJSON
+	}
+	return string(raw), EncodingJSON
+}
+
+// jsonValue converts a driver value into something encoding/json renders
+// faithfully. Plain []byte is the one trap: encoding/json writes it as Base64,
+// but inside an array or map it is a list of numbers. Map keys become strings
+// because JSON objects only have string keys. Non-finite floats become their
+// text so the document stays valid JSON.
+func jsonValue(v any) any {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case time.Time:
+		return x.UTC().Format(time.RFC3339Nano)
+	case []byte:
+		return byteArray(x)
+	case big.Int:
+		return x.String()
+	case *big.Int:
+		if x == nil {
+			return nil
+		}
+		return x.String()
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return strconv.FormatFloat(x, 'g', -1, 64)
+		}
+		return x
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return strconv.FormatFloat(float64(x), 'g', -1, 32)
+		}
+		return x
+	case driver.Valuer:
+		if value, ok := valuerValue(x); ok {
+			return jsonValue(value)
+		}
+		return fmt.Sprint(x)
+	}
+
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if rv.IsNil() {
+			return nil
+		}
+		return jsonValue(rv.Elem().Interface())
+	case reflect.Slice:
+		// A named byte slice with a String method (net.IP) is text, not a list
+		// of octets.
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			if s, ok := v.(fmt.Stringer); ok {
+				return s.String()
+			}
+		}
+		return reflectArray(rv)
+	case reflect.Array:
+		return reflectArray(rv)
+	case reflect.Map:
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[fmt.Sprint(iter.Key().Interface())] = jsonValue(iter.Value().Interface())
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// reflectArray converts a slice or array into []any recursively.
+func reflectArray(rv reflect.Value) []any {
+	out := make([]any, rv.Len())
+	for i := range out {
+		out[i] = jsonValue(rv.Index(i).Interface())
+	}
+	return out
+}
+
+// byteArray renders bytes as JSON numbers, not encoding/json's Base64.
+func byteArray(raw []byte) []any {
+	out := make([]any, len(raw))
+	for i, b := range raw {
+		out[i] = b
+	}
+	return out
+}
+
+// formatTime renders a time.Time in the shape the driver's rules allow.
 //
-// TimeHintUTC ignores the declared type and prints the instant in UTC. With
-// TimeHintDeclared, DATE keeps only the date and TIMESTAMP keeps the wall
-// clock with no zone suffix; every other type, TIMESTAMPTZ included, is an
-// instant and therefore ends in "Z".
-func formatTime(t time.Time, declaredType string, hint TimeHint) string {
-	if hint == TimeHintDeclared {
+// A date-only declared type keeps only the calendar date, in the zone the value
+// carries: a date has no instant to convert. TimeHintUTC otherwise ignores the
+// declared type and prints the instant in UTC. With TimeHintDeclared, DATE
+// keeps only the date and TIMESTAMP keeps the wall clock with no zone suffix;
+// every other type, TIMESTAMPTZ included, is an instant and therefore ends in
+// "Z".
+func formatTime(t time.Time, declaredType string, shape ValueShape) string {
+	if isDateType(declaredType, shape.DateTypes) {
+		return t.Format(dateLayout)
+	}
+	if shape.TimeHint == TimeHintDeclared {
 		switch strings.ToUpper(strings.TrimSpace(declaredType)) {
 		case "DATE":
 			return t.Format(dateLayout)
@@ -110,6 +263,21 @@ func formatTime(t time.Time, declaredType string, hint TimeHint) string {
 		}
 	}
 	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// isDateType reports whether declaredType names a calendar-date type, ignoring
+// case because drivers and servers disagree about capitalization.
+func isDateType(declaredType string, dateTypes []string) bool {
+	declaredType = strings.TrimSpace(declaredType)
+	if declaredType == "" {
+		return false
+	}
+	for _, name := range dateTypes {
+		if strings.EqualFold(strings.TrimSpace(name), declaredType) {
+			return true
+		}
+	}
+	return false
 }
 
 // valuerValue calls a driver.Valuer, guarding against a nil pointer receiver
@@ -163,6 +331,16 @@ func ColumnTypeName(declared string, sample any) string {
 // BIT arrives as raw bytes. Encoding is a property of the value, not just the
 // name.
 func ColumnEncoding(declared string, sample any) string {
+	return ColumnEncodingWithShape(declared, sample, ValueShape{})
+}
+
+// ColumnEncodingWithShape is ColumnEncoding plus the driver's shape rules: a
+// nested declared type is marked EncodingJSON even when every row is NULL, so
+// the marker never depends on which rows a preview happened to include.
+func ColumnEncodingWithShape(declared string, sample any, shape ValueShape) string {
+	if shape.NestedType != nil && shape.NestedType(declared) {
+		return EncodingJSON
+	}
 	if isBinaryType(declared) {
 		if _, text := sample.(string); text {
 			return ""

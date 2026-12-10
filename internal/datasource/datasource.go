@@ -47,16 +47,21 @@ const (
 //
 // Driver names the registered mink driver, so protocol aliases share one
 // driver. DefaultPort exists only for network types: default ports are data
-// source metadata, not driver knowledge.
+// source metadata, not driver knowledge. TLSModes restricts the generic TLS
+// modes when a driver cannot express one of them; an empty list means every
+// mink.TLSModes entry is accepted.
 type Type struct {
 	Name        string
 	Driver      string
 	Kind        Kind
 	DefaultPort int
+	TLSModes    []string
 }
 
 // types is the accepted type catalogue, sorted by name.
 var types = []Type{
+	{Name: "clickhouse", Driver: "clickhouse", Kind: KindNetwork, DefaultPort: 9000,
+		TLSModes: []string{mink.TLSDisable, mink.TLSSkipVerify, mink.TLSVerifyFull}},
 	{Name: "cockroach", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
 	{Name: "cockroachdb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
 	{Name: "crdb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
@@ -319,8 +324,12 @@ func normalize(ds *Spec, typ Type) error {
 		if ds.TLS == "" {
 			ds.TLS = mink.DefaultTLS
 		}
-		if !validTLS(ds.TLS) {
-			return &InvalidError{Msg: fmt.Sprintf("tls %q is not supported (use %s)", ds.TLS, strings.Join(mink.TLSModes(), ", "))}
+		if !validTLSFor(ds.TLS, typ) {
+			allowed := typ.TLSModes
+			if len(allowed) == 0 {
+				allowed = mink.TLSModes()
+			}
+			return &InvalidError{Msg: fmt.Sprintf("tls %q is not supported by type %q (use %s)", ds.TLS, typ.Name, strings.Join(allowed, ", "))}
 		}
 		if ds.PasswordEnv != "" && !validEnvName(ds.PasswordEnv) {
 			return &InvalidError{Msg: fmt.Sprintf("password_env %q is not a valid environment variable name", ds.PasswordEnv)}
@@ -348,9 +357,15 @@ func normalize(ds *Spec, typ Type) error {
 	return nil
 }
 
-// validTLS reports whether mode is one of the accepted TLS modes.
-func validTLS(mode string) bool {
-	for _, m := range mink.TLSModes() {
+// validTLSFor reports whether mode is accepted both by mink and by the type's
+// driver. A type narrows the generic list when its driver cannot express a
+// mode; accepting it in the store would only delay the failure to connect time.
+func validTLSFor(mode string, typ Type) bool {
+	allowed := typ.TLSModes
+	if len(allowed) == 0 {
+		allowed = mink.TLSModes()
+	}
+	for _, m := range allowed {
 		if m == mode {
 			return true
 		}

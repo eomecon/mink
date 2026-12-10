@@ -224,6 +224,40 @@ func TestColumnEncoding(t *testing.T) {
 	}
 }
 
+// TestZeroShapeKeepsExistingEncoding pins that the shape-aware entry points are
+// a superset: with no driver rules they return exactly what the original
+// NormalizeColumnValue / ColumnEncoding did. MySQL, SQLite and PostgreSQL
+// register no nested types and no date types, so their output cannot drift.
+func TestZeroShapeKeepsExistingEncoding(t *testing.T) {
+	values := []any{int64(9223372036854775807), []byte("1.25"), []byte{0x00, 0xff}, "text", time.Date(2026, 12, 11, 5, 0, 0, 0, time.UTC)}
+	declared := []string{"BIGINT", "DECIMAL", "BLOB", "TEXT", "TIMESTAMP"}
+	for _, hint := range []mink.TimeHint{mink.TimeHintUTC, mink.TimeHintDeclared} {
+		for i, v := range values {
+			got, gotEnc := mink.NormalizeColumnValueWithShape(v, declared[i], mink.ValueShape{TimeHint: hint}, "")
+			want, wantEnc := mink.NormalizeColumnValue(v, declared[i], hint, "")
+			if got != want || gotEnc != wantEnc {
+				t.Errorf("hint %v column %d: shaped = %#v/%q, plain = %#v/%q", hint, i, got, gotEnc, want, wantEnc)
+			}
+		}
+	}
+	encCases := []struct {
+		declared string
+		sample   any
+	}{
+		{"BLOB", nil},
+		{"BIT", "101"},
+		{"BYTEA", []byte{0x00, 0xff}},
+		{"DECIMAL", []byte("1.25")},
+		{"", []byte{0xff}},
+		{"", int64(1)},
+	}
+	for _, tc := range encCases {
+		if got, want := mink.ColumnEncodingWithShape(tc.declared, tc.sample, mink.ValueShape{}), mink.ColumnEncoding(tc.declared, tc.sample); got != want {
+			t.Errorf("ColumnEncodingWithShape(%q, %#v) = %q, want %q", tc.declared, tc.sample, got, want)
+		}
+	}
+}
+
 // TestTLSModes keeps the documented modes and the advertised list in step.
 func TestTLSModes(t *testing.T) {
 	want := []string{mink.TLSDisable, mink.TLSSkipVerify, mink.TLSPreferred, mink.TLSVerifyFull}
