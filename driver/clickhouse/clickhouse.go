@@ -100,7 +100,7 @@ func Config(spec mink.Spec) (*ch.Options, error) {
 	if protocol == ch.HTTP && port == nativeDefaultPort {
 		port = httpDefaultPort
 	}
-	tlsConfig, err := TLSConfig(spec.TLS, host)
+	tlsConfig, err := TLSConfig(spec.TLS, spec.ServerName())
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +115,14 @@ func Config(spec mink.Spec) (*ch.Options, error) {
 		},
 		TLS:      tlsConfig,
 		Settings: ch.Settings{},
+	}
+	if dialAddr := strings.TrimSpace(spec.DialAddr); dialAddr != "" {
+		// A tunnel moves the socket to a loopback listener. Addr keeps the
+		// real endpoint (and TLS keeps verifying it); only the dial follows
+		// the tunnel.
+		cfg.DialContext = func(ctx context.Context, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", dialAddr)
+		}
 	}
 
 	keys := make([]string, 0, len(spec.Props))

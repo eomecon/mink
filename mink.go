@@ -19,7 +19,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -48,6 +50,11 @@ const (
 	CodeStatementFailed = "statement_failed"
 	CodeContextCanceled = "context_canceled"
 )
+
+// CodeSSHTunnelFailed is reported when a jump-host tunnel cannot be built. The
+// error message names the stage (config, resolve, dial, handshake, auth,
+// hostkey, forward) so a caller can tell a typo from a network problem.
+const CodeSSHTunnelFailed = "ssh_tunnel_failed"
 
 // ErrClosed is returned when a Conn is used after Close.
 var ErrClosed = errors.New("mink: connection is closed")
@@ -114,6 +121,34 @@ type Spec struct {
 	Database string
 	TLS      string
 	Props    map[string]string
+	// SSH, when set, reaches Host through a jump-host tunnel. The tunnel is
+	// built per Open call and closed with the Conn; nothing listens longer.
+	SSH *SSH
+	// DialAddr overrides the TCP address a driver dials. The tunnel layer
+	// sets it to its loopback listener, while Host stays the endpoint as seen
+	// from the bastion and therefore the name TLS verifies.
+	DialAddr string
+	// TLSName overrides the name a driver verifies the server certificate
+	// against. Empty means Host.
+	TLSName string
+}
+
+// ConnectAddr is the TCP address a driver dials: the tunnel listener when one
+// is active, otherwise Host:Port.
+func (s Spec) ConnectAddr() string {
+	if addr := strings.TrimSpace(s.DialAddr); addr != "" {
+		return addr
+	}
+	return net.JoinHostPort(strings.TrimSpace(s.Host), strconv.Itoa(s.Port))
+}
+
+// ServerName is the name a driver verifies the server certificate against. A
+// tunnel changes only the dialed address, never the certificate name.
+func (s Spec) ServerName() string {
+	if name := strings.TrimSpace(s.TLSName); name != "" {
+		return name
+	}
+	return strings.TrimSpace(s.Host)
 }
 
 // OpenFunc opens a database handle for a Spec.
@@ -272,12 +307,17 @@ type Conn struct {
 	driver string
 	shape  ValueShape
 	db     *sql.DB
+	tunnel *Tunnel
 
 	mu     sync.Mutex
 	closed bool
 }
 
 // Open resolves a driver and opens a single connection to the data source.
+//
+// When Spec.SSH is set, Open builds one jump-host tunnel first, points the
+// driver at its loopback listener and keeps the tunnel until Close. A tunnel
+// failure is reported as *SSHTunnelError, before any driver runs.
 func Open(ctx context.Context, spec Spec) (*Conn, error) {
 	if strings.TrimSpace(spec.Driver) == "" {
 		return nil, errors.New("mink: spec.Driver is required")
@@ -289,21 +329,43 @@ func Open(ctx context.Context, spec Spec) (*Conn, error) {
 	if !ok {
 		return nil, fmt.Errorf("mink: unknown driver %q (registered: %s)", spec.Driver, strings.Join(Drivers(), ", "))
 	}
+	var tunnel *Tunnel
+	if spec.SSH != nil && spec.SSH.Configured() {
+		if strings.TrimSpace(spec.Host) == "" {
+			return nil, tunnelError(StageConfig, errors.New("spec.SSH needs spec.Host: it is the endpoint as seen from the bastion"))
+		}
+		t, err := dialTunnel(ctx, *spec.SSH, net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
+		if err != nil {
+			return nil, err
+		}
+		tunnel = t
+		spec.DialAddr = t.Addr()
+		// TLS keeps verifying the real host name even though the socket now
+		// comes from 127.0.0.1.
+		spec.TLSName = spec.Host
+	}
 	db, err := d.Open(ctx, spec)
 	if err != nil {
+		if tunnel != nil {
+			tunnel.Close()
+		}
 		return nil, fmt.Errorf("mink: open %s: %w", d.Type, err)
 	}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
+		if tunnel != nil {
+			tunnel.Close()
+		}
 		return nil, fmt.Errorf("mink: open %s: %w", d.Type, err)
 	}
-	return &Conn{driver: d.Type, shape: d.ValueShape, db: db}, nil
+	return &Conn{driver: d.Type, shape: d.ValueShape, db: db, tunnel: tunnel}, nil
 }
 
 // Driver reports the resolved driver type.
 func (c *Conn) Driver() string { return c.driver }
 
-// Close releases the database handle. It is safe to call more than once.
+// Close releases the database handle and any tunnel built for it. It is safe
+// to call more than once.
 func (c *Conn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -311,7 +373,13 @@ func (c *Conn) Close() error {
 		return nil
 	}
 	c.closed = true
-	return c.db.Close()
+	err := c.db.Close()
+	if c.tunnel != nil {
+		if terr := c.tunnel.Close(); err == nil {
+			err = terr
+		}
+	}
+	return err
 }
 
 // Exec runs stmts in order on one connection and stops at the first failure.

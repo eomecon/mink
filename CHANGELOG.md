@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- SSH 隧道：数据源增加 `ssh` 块（`alias`、`host`、`port`、`user`、`identity_file`、
+  `passphrase_env`、`auth`、`host_key_check`、`proxy_jump`），`datasources.json` 升到
+  `version: 4`；`version: 1/2/3` 记录仍原样读取。`--ssh <alias>` 复用 `~/.ssh/config`
+  的 Host 块（HostName/Port/User/IdentityFile/ProxyJump），显式字段逐个覆盖；不填
+  alias 时不读 config。`auth` 为 `key`（默认）/`agent`/`password`，没有
+  `--ssh-password`，密钥口令与 SSH 密码只从 `--ssh-passphrase-env` 指的环境变量读。
+- 隧道生命周期：一次调用一条，`net.Listen("tcp", "127.0.0.1:0")` 随机端口 +
+  SSH `direct-tcpip` 转发，`Conn.Close` 同时关闭监听与所有 SSH 连接；只监听
+  `127.0.0.1`，不常驻、没有 `--bind`。`ProxyJump` 支持多跳，每一跳独立认证与主机密钥
+  校验；主机密钥默认 `known_hosts` 严格模式，`none` 必须显式指定并在 stderr 警告。
+- 隧道不降低 TLS：拨号地址与证书校验名分开（`Spec.DialAddr` / `Spec.TLSName`），
+  MySQL 用 connector + `tls.Config{ServerName}`、PostgreSQL 用 `pgconn.Config.DialFunc`、
+  ClickHouse 用 `Options.DialContext`；`--tls verify-full` 时 `ServerName` 仍是真实
+  `host`，不是 `127.0.0.1`。
+- 新增错误码 `ssh_tunnel_failed`：message 标出 `config` / `resolve` / `dial` /
+  `handshake` / `auth` / `hostkey` / `forward` 阶段，退出码 1；建隧道后一次探测连接把
+  目标不可达归到 `forward`。
+- CLI：`datasource add` 增加 `--ssh`、`--ssh-host`、`--ssh-port`、`--ssh-user`、
+  `--ssh-identity`、`--ssh-passphrase-env`、`--ssh-auth`、`--ssh-host-key`、
+  `--ssh-proxy-jump`；`datasource show/list` 输出 ssh 块，只含口令变量名。
+- 测试：默认就跑的进程内最小 SSH 服务端（含 `direct-tcpip`）+ echo 字节往返；
+  hostkey/auth/forward 三类失败、两跳 ProxyJump、ssh config 解析与覆盖、TLS
+  `ServerName`、只监听 loopback、v1/v2/v3 读取；真实隧道用
+  `MINK_TEST_SSH_TARGET` 门控。
+- 新增直接依赖 `golang.org/x/crypto`（SSH、known_hosts、agent）与
+  `github.com/kevinburke/ssh_config`；仍是 Go 1.27.0。
+- README 增加「通过 SSH 跳板机连库」（ssh config 复用、安全默认、`none` 的风险、
+  隧道下 TLS 仍按真实主机名校验）；AGENTS 增加隧道层边界。
+
 - 凭据（credential）：新增 `internal/credential` 与 `~/.mink/credentials.json`
   （0600、目录 0700、2 空格缩进）。每条凭据有唯一名字、可选 username 和一条
   AES-256-GCM 密文（`key_id`/`nonce`/`ciphertext`，无明文字段）；AAD 绑

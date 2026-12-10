@@ -19,7 +19,7 @@ import (
 // One-line usages, reused by error messages so a missing flag still tells the
 // caller exactly what to type.
 const (
-	usageDatasourceAdd    = `mink datasource add --name <name> --type <type> --path <file|:memory:>` + "\n" + `  mink datasource add --name <name> --type <type> --host <host> [--port <n>] [--username <user>] [--credential <name|id> | --password-env <ENV>] [--database <db>] [--tls <mode>] [--property <key=value> ...]`
+	usageDatasourceAdd    = `mink datasource add --name <name> --type <type> --path <file|:memory:>` + "\n" + `  mink datasource add --name <name> --type <type> --host <host> [--port <n>] [--username <user>] [--credential <name|id> | --password-env <ENV>] [--database <db>] [--tls <mode>] [--ssh <alias> | --ssh-host <host>] [--property <key=value> ...]`
 	usageDatasourceList   = `mink datasource list`
 	usageDatasourceRef    = `mink datasource %s <name|uuid>`
 	usageDatasourceTarget = `mink datasource add|list|show|remove|test`
@@ -27,7 +27,7 @@ const (
 
 // toOutput converts a stored record into its JSON shape.
 func toOutput(ds datasource.Spec) output.DataSource {
-	return output.DataSource{
+	out := output.DataSource{
 		ID:          ds.ID,
 		Name:        ds.Name,
 		Type:        ds.Type,
@@ -41,6 +41,20 @@ func toOutput(ds datasource.Spec) output.DataSource {
 		TLS:         ds.TLS,
 		Props:       ds.Props,
 	}
+	if ds.SSH != nil {
+		out.SSH = &output.DataSourceSSH{
+			Alias:         ds.SSH.Alias,
+			Host:          ds.SSH.Host,
+			Port:          ds.SSH.Port,
+			User:          ds.SSH.User,
+			IdentityFile:  ds.SSH.IdentityFile,
+			PassphraseEnv: ds.SSH.PassphraseEnv,
+			Auth:          ds.SSH.Auth,
+			HostKeyCheck:  ds.SSH.HostKeyCheck,
+			ProxyJump:     ds.SSH.ProxyJump,
+		}
+	}
+	return out
 }
 
 // lookupEnv resolves an environment variable, letting tests inject a fake.
@@ -71,6 +85,19 @@ func (a *App) openSpec(ds datasource.Spec, credentialRef string) (mink.Spec, err
 		TLS:      ds.TLS,
 		Props:    ds.Props,
 	}
+	if ds.SSH != nil {
+		spec.SSH = &mink.SSH{
+			Alias:         ds.SSH.Alias,
+			Host:          ds.SSH.Host,
+			Port:          ds.SSH.Port,
+			User:          ds.SSH.User,
+			IdentityFile:  ds.SSH.IdentityFile,
+			PassphraseEnv: ds.SSH.PassphraseEnv,
+			Auth:          ds.SSH.Auth,
+			HostKeyCheck:  ds.SSH.HostKeyCheck,
+			ProxyJump:     ds.SSH.ProxyJump,
+		}
+	}
 	if typ.Kind == datasource.KindNetwork {
 		store, err := a.credentialStore()
 		if err != nil {
@@ -90,8 +117,36 @@ func (a *App) openSpec(ds datasource.Spec, credentialRef string) (mink.Spec, err
 		if spec.Username == "" {
 			spec.Username = resolved.Username
 		}
+		if spec.SSH != nil && spec.SSH.PassphraseEnv != "" {
+			// The record keeps the variable name; the value is read here and
+			// handed to the tunnel layer, never stored or echoed.
+			value, ok := a.lookupEnv(spec.SSH.PassphraseEnv)
+			if !ok {
+				return mink.Spec{}, &datasource.CredentialError{Name: ds.Name, Env: spec.SSH.PassphraseEnv}
+			}
+			spec.SSH.Secret = value
+		}
 	}
 	return spec, nil
+}
+
+// warnTunnel writes the one-line warning a disabled host key check deserves.
+// The library never prints; the CLI owns stderr.
+func (a *App) warnTunnel(ds datasource.Spec) {
+	if ds.SSH == nil || !strings.EqualFold(strings.TrimSpace(ds.SSH.HostKeyCheck), "none") {
+		return
+	}
+	fmt.Fprintf(a.Stderr, "mink: warning: datasource %q does not verify the SSH host key (--ssh-host-key none)\n", ds.Name)
+}
+
+// failConnect reports an open failure, keeping a tunnel stage separate from a
+// generic driver connect failure.
+func (a *App) failConnect(ds datasource.Spec, err error) error {
+	var tunnel *mink.SSHTunnelError
+	if errors.As(err, &tunnel) {
+		return a.fail(output.CodeSSHTunnel, fmt.Sprintf("datasource %q: %v", ds.Name, err))
+	}
+	return a.fail(output.CodeConnect, fmt.Sprintf("datasource %q: %v", ds.Name, err))
 }
 
 // failOpen reports a failure that happened before or while opening a data
@@ -165,8 +220,17 @@ func (a *App) datasourceAddCmd() *cobra.Command {
 		tlsMode       string
 		port          int
 		props         []string
+		sshAlias      string
+		sshHost       string
+		sshPort       int
+		sshUser       string
+		sshIdentity   string
+		sshPassEnv    string
+		sshProxyJump  string
 	)
 	typ := newEnumFlag("type", "sqlite", datasource.TypeNames(), nil)
+	sshAuth := newEnumFlag("string", "", []string{mink.SSHAuthKey, mink.SSHAuthAgent, mink.SSHAuthPassword}, nil)
+	sshHostKey := newEnumFlag("string", "", []string{mink.SSHHostKeyKnownHosts, mink.SSHHostKeyNone}, nil)
 	cmd := &cobra.Command{
 		Use:   "add",
 		Short: "Save a data source",
@@ -176,7 +240,13 @@ File types (sqlite, sqlite3) need --path; relative paths are resolved to
 absolute ones so later runs from another directory still reach the same file.
 Network types (the MySQL and PostgreSQL protocol families, and ClickHouse) need
 --host and take --port, --username, --credential, --password-env, --database,
---tls and --property.
+--tls, --ssh-* and --property.
+
+A jump host is described either by --ssh <alias>, which reuses the HostName,
+Port, User, IdentityFile and ProxyJump of a ~/.ssh/config Host block, or by the
+explicit --ssh-* fields. Explicit fields override the alias one by one. The SSH
+password or key passphrase is never accepted on the command line: --ssh-passphrase-env
+names an environment variable that is read only when connecting.
 
 The password itself is never accepted on the command line: --credential names a
 saved credential, and --password-env names an environment variable. Both are
@@ -184,9 +254,10 @@ read only when connecting.`,
 		Example: `  mink datasource add --name local --type sqlite --path ./app.db
   mink datasource add --name scratch --path :memory:
   mink credential add --name prod-app --username app --password-stdin --default
-  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --credential prod-app --database app
+  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --credential «redacted-secret» --database app
   mink datasource add --name tidb --type tidb --host tidb.internal --password-env TIDB_PASSWORD --tls skip-verify
-  mink datasource add --name pg --type postgres --host pg.internal --username app --password-env PG_PASSWORD --database app --tls verify-full`,
+  mink datasource add --name pg --type postgres --host pg.internal --username app --password-env PG_PASSWORD --database app --tls verify-full
+  mink datasource add --name prod --type mysql --host db.internal --username app --credential prod-app --ssh prod-bastion --tls verify-full`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if strings.TrimSpace(name) == "" {
@@ -202,6 +273,21 @@ read only when connecting.`,
 				Credential:  credentialRef,
 				Database:    database,
 				TLS:         tlsMode,
+			}
+			if sshAlias != "" || sshHost != "" || sshPort != 0 || sshUser != "" ||
+				sshIdentity != "" || sshPassEnv != "" || sshAuth.String() != "" ||
+				sshHostKey.String() != "" || sshProxyJump != "" {
+				spec.SSH = &datasource.SSH{
+					Alias:         sshAlias,
+					Host:          sshHost,
+					Port:          sshPort,
+					User:          sshUser,
+					IdentityFile:  sshIdentity,
+					PassphraseEnv: sshPassEnv,
+					Auth:          sshAuth.String(),
+					HostKeyCheck:  sshHostKey.String(),
+					ProxyJump:     sshProxyJump,
+				}
 			}
 			if strings.TrimSpace(path) != "" {
 				resolved, err := normalizePath(path)
@@ -245,6 +331,7 @@ read only when connecting.`,
 					return a.fail(output.CodeStore, err.Error())
 				}
 			}
+			a.warnTunnel(ds)
 			return a.emit(output.Success(map[string]any{"datasource": toOutput(ds)}))
 		},
 	}
@@ -258,6 +345,15 @@ read only when connecting.`,
 	cmd.Flags().StringVar(&passwordEnv, "password-env", "", "environment variable that holds the password; the password itself is never stored")
 	cmd.Flags().StringVar(&database, "database", "", "database (schema) name (network types)")
 	cmd.Flags().StringVar(&tlsMode, "tls", "", "TLS mode, one of: "+strings.Join(mink.TLSModes(), ", ")+" (default "+mink.DefaultTLS+")")
+	cmd.Flags().StringVar(&sshAlias, "ssh", "", "ssh config Host alias; when set, HostName/Port/User/IdentityFile/ProxyJump come from it")
+	cmd.Flags().StringVar(&sshHost, "ssh-host", "", "jump host name or address; overrides the alias HostName")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "jump host SSH port (default 22)")
+	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "jump host user; overrides the alias User")
+	cmd.Flags().StringVar(&sshIdentity, "ssh-identity", "", "private key file; overrides the alias IdentityFile")
+	cmd.Flags().StringVar(&sshPassEnv, "ssh-passphrase-env", "", "environment variable that holds the key passphrase or SSH password; the value itself is never stored")
+	cmd.Flags().Var(sshAuth, "ssh-auth", "SSH auth method, one of: key, agent, password (default key)")
+	cmd.Flags().Var(sshHostKey, "ssh-host-key", "SSH host key policy, one of: known_hosts, none (default known_hosts; none is unsafe)")
+	cmd.Flags().StringVar(&sshProxyJump, "ssh-proxy-jump", "", "ProxyJump chain, [user@]host[:port][,...]; overrides the alias ProxyJump")
 	cmd.Flags().StringArrayVar(&props, "property", nil, "extra driver parameter, key=value, repeatable")
 	return cmd
 }
@@ -363,7 +459,8 @@ func (a *App) datasourceTestCmd() *cobra.Command {
 		Use:   use + " <name|uuid>",
 		Short: "Open a data source and run one statement",
 		Long: `Open the data source, run "select 1", and report whether it answered. A failure
-is a normal envelope with success=false and code connect_failed.
+		is a normal envelope: code connect_failed for the driver, or code ssh_tunnel_failed
+		with the tunnel stage when a jump host cannot be reached.
 
 --credential overrides the data source's own credential for this run only.`,
 		Example: `  mink datasource test local
@@ -387,9 +484,10 @@ is a normal envelope with success=false and code connect_failed.
 			}
 			ctx := a.ctx()
 			start := time.Now()
+			a.warnTunnel(ds)
 			conn, err := mink.Open(ctx, spec)
 			if err != nil {
-				return a.fail(output.CodeConnect, fmt.Sprintf("datasource %q: %v", ds.Name, err))
+				return a.failConnect(ds, err)
 			}
 			defer conn.Close()
 			batch, err := conn.Exec(ctx, []mink.Stmt{{SQL: "select 1"}}, mink.Opts{})

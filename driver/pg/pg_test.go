@@ -345,3 +345,33 @@ func TestDecodedValues(t *testing.T) {
 		t.Errorf("array = %#v", got)
 	}
 }
+
+// TestTunnelKeepsRealServerName pins the tunnel split: DialFunc follows the
+// loopback listener, Host and the TLS ServerName stay the real endpoint.
+func TestTunnelKeepsRealServerName(t *testing.T) {
+	spec := base()
+	spec.TLS = mink.TLSVerifyFull
+	spec.DialAddr = "127.0.0.1:45432"
+	spec.TLSName = spec.Host
+
+	cfg, err := pg.Config(spec)
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if cfg.Host != "db.internal" || cfg.Port != 5432 {
+		t.Errorf("addr = %s:%d, want db.internal:5432", cfg.Host, cfg.Port)
+	}
+	if cfg.DialFunc == nil {
+		t.Fatal("DialFunc is nil; the driver would dial the real host")
+	}
+	if cfg.TLSConfig == nil {
+		t.Fatal("TLSConfig is nil for verify-full")
+	}
+	if cfg.TLSConfig.ServerName != "db.internal" {
+		t.Errorf("ServerName = %q, want db.internal", cfg.TLSConfig.ServerName)
+	}
+	if cfg.TLSConfig.ServerName == "127.0.0.1" {
+		t.Error("ServerName is the tunnel listener; verify-full would check the wrong name")
+	}
+	t.Logf("postgres TLS ServerName = %q (dial %s)", cfg.TLSConfig.ServerName, spec.ConnectAddr())
+}

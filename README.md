@@ -86,6 +86,9 @@ go install github.com/eomecon/mink/cmd/mink@latest
 TLS 由 `--tls` 选择：`disable`（默认）、`skip-verify`、`preferred`、`verify-full`。
 驱动不支持的映射会显式报错，不会静默降级成明文。
 
+任意网络类型都可以再经 SSH 跳板机访问（`--ssh <alias>` 或 `--ssh-host`），一次调用
+一条隧道，见下文「通过 SSH 跳板机连库」。
+
 PostgreSQL 的 `sslmode` 没有 `skip-verify`，驱动把它映射成 `require`：连接加密，但
 不校验服务器证书。这正是 `skip-verify` 的含义，不存在“不校验也不加密”的可表达值，
 所以没有模式需要因此被拒绝。其余映射是 `disable` → `disable`、`preferred` → `prefer`、
@@ -103,7 +106,9 @@ ClickHouse 的 TLS 只有开和关：`disable` → 不加密；`verify-full` →
 本机没有 Docker 也能开发：单元测试不连真实服务器；只有设置了 `MINK_TEST_MYSQL_DSN`
 时 `driver/mysql` 的集成测试才运行，只有设置了 `MINK_TEST_PG_DSN` 时 `driver/pg`
 的集成测试才运行，只有设置了 `MINK_TEST_CLICKHOUSE_DSN` 时 `driver/clickhouse` 的
-集成测试才运行，否则 `t.Skip`。
+集成测试才运行，只有设置了 `MINK_TEST_SSH_TARGET` 时 SSH 隧道的 gated 集成测试才运行，
+否则 `t.Skip`。隧道本身有一条默认就跑的进程内测试：测试进程里起一个最小 SSH 服务端
+（含 `direct-tcpip` 转发）和一个 echo 服务，走真实字节往返，不需要 Docker 或跳板机。
 
 ## 示例
 
@@ -316,12 +321,12 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 ## 数据源
 
 存于 `~/.mink/datasources.json`，文件权限 `0600`，JSON 缩进 2 空格。`version: 1`
-（只有 `path` 的 SQLite 记录）与 `version: 2`（连接字段）可以直接读取，写入时升级为
-`version: 3`（新增 `credential`）：
+（只有 `path` 的 SQLite 记录）、`version: 2`（连接字段）与 `version: 3`（新增
+`credential`）可以直接读取，写入时升级为 `version: 4`（新增 `ssh`）：
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "datasources": [
     {
       "id": "ds_37db451686d8",
@@ -342,6 +347,17 @@ mink sql execute --datasource local --command 'select name, value from metrics'
       "tls": "skip-verify",
       "props": {
         "timeout": "5s"
+      },
+      "ssh": {
+        "alias": "prod-bastion",
+        "host": "bastion.example.com",
+        "port": 2222,
+        "user": "deploy",
+        "identity_file": "~/.ssh/id_ed25519",
+        "passphrase_env": "SSH_PASSPHRASE",
+        "auth": "key",
+        "host_key_check": "known_hosts",
+        "proxy_jump": "ops-jump"
       }
     }
   ]
@@ -349,8 +365,8 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 ```
 
 文件类型用 `path`（文件路径或 `:memory:`）；网络类型用 `host`、`port`、`username`、
-`password_env`、`credential`、`database`，`port` 不填时写入该类型的默认端口，`tls`
-默认 `disable`，`props` 是透传给驱动的额外参数（`--property key=value`，可重复）。
+`password_env`、`credential`、`database`、`ssh`，`port` 不填时写入该类型的默认端口，
+`tls` 默认 `disable`，`props` 是透传给驱动的额外参数（`--property key=value`，可重复）。
 数据源可以用 `name` 或 `id` 引用。
 
 **数据源自己不存密码。** `password_env` 只是变量名，`credential` 只是凭据名或 id；
@@ -443,6 +459,52 @@ home 目录备份的人、以及有 root 的对手。
 这一版**不接系统钥匙串**（macOS Keychain、libsecret、wincred 都不做），也没有
 **TUI 交互向导**；凭据能力只有 CLI。
 
+## 通过 SSH 跳板机连库
+
+数据源可以经一台或多台 SSH 跳板机访问。一次调用建一条隧道，调用结束就关闭：
+`net.Listen("tcp", "127.0.0.1:0")` 取随机端口，SSH `direct-tcpip` 转发到数据源的
+`host:port`，驱动连本地端口。只监听 `127.0.0.1`，不常驻，也没有 `--bind`。
+
+最简单的方式是复用 `~/.ssh/config` 的 Host 块：
+
+```sh
+# ~/.ssh/config
+# Host prod-bastion
+#   HostName bastion.example.com
+#   Port 2222
+#   User deploy
+#   IdentityFile ~/.ssh/id_ed25519
+#   ProxyJump ops-jump
+```
+
+```sh
+mink datasource add --name prod --type mysql --host db.internal \
+  --username app --credential «redacted-secret» \
+  --ssh prod-bastion --tls verify-full
+```
+
+`--ssh <alias>` 复用该 Host 块的 HostName / Port / User / IdentityFile / ProxyJump；
+显式字段 `--ssh-host`、`--ssh-port`、`--ssh-user`、`--ssh-identity`、`--ssh-proxy-jump`
+逐个覆盖。不填 alias 时不读 `~/.ssh/config`。`ProxyJump` 支持多跳，按 ssh config 的
+链式语义逐跳连接，每一跳独立做认证与主机密钥校验。
+
+认证由 `--ssh-auth` 选择：`key`（默认，用 IdentityFile，或 `~/.ssh/id_ed25519`、
+`id_ecdsa`、`id_rsa`）、`agent`（走 `SSH_AUTH_SOCK`）、`password`。密钥口令与 SSH 密码
+都只从 `--ssh-passphrase-env` 指的环境变量读；没有 `--ssh-password`，值也不落盘。
+
+主机密钥默认按 `~/.ssh/known_hosts` 严格校验。`--ssh-host-key none` 会跳过校验，必须
+显式指定，并在 stderr 打一行警告：**它让你暴露在中间人攻击下**，只在一次性调试时用。
+`known_hosts` 不存在时直接报 `ssh_tunnel_failed`/`config`，不会静默放行。
+
+隧道不降低 TLS。TCP 拨号目标是 `127.0.0.1:<随机端口>`，但证书仍按数据源的真实 `host`
+校验：驱动拿到的拨号地址与 TLS `ServerName` 是分开的，`--tls verify-full` 时
+`ServerName` 是 `db.internal`，不是 `127.0.0.1`。
+
+隧道各阶段失败统一返回 `error.code = ssh_tunnel_failed`，`message` 里标明阶段：
+`config`、`resolve`、`dial`、`handshake`、`auth`、`hostkey`、`forward`；退出码 1。
+建隧道后会用一次探测连接确认目标可达，所以“目标拒绝”在驱动启动前就会报
+`/forward`。
+
 ## 作为库使用
 
 ```go
@@ -493,7 +555,7 @@ conn, err := mink.Open(ctx, mink.Spec{
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
 - 系统钥匙串（macOS Keychain、libsecret、wincred）、TUI 交互向导、密钥轮换自动化。
-- 密码出现在 argv 或 shell history、密码落盘为明文；连接池调参、SSH 隧道。
+- 密码出现在 argv 或 shell history、密码落盘为明文；连接池调参。
 - 多语句拼接、语句自动重试、按需下载 worker / 校验发布清单。
 - 交互模式：除 `credential add --password-stdin` 这一显式读 stdin 的路径外，非 TTY
   不读 stdin、不弹隐藏提示，永远不阻塞等输入。

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestAddWritesPrivateIndentedFile(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "\n  \"version\": 3") || !strings.HasSuffix(text, "\n") {
+	if !strings.Contains(text, "\n  \"version\": "+strconv.Itoa(datasource.Version)) || !strings.HasSuffix(text, "\n") {
 		t.Errorf("file is not two-space indented JSON with a trailing newline:\n%s", text)
 	}
 	var decoded struct {
@@ -408,7 +409,7 @@ func TestVersion2RecordStillLoads(t *testing.T) {
 		t.Errorf("password = %q, %v; want s3cret", password, err)
 	}
 
-	// Rewriting keeps the old entry and bumps the file to version 3.
+	// Rewriting keeps the old entry and bumps the file to the current version.
 	if _, err := store.Add(datasource.Spec{Name: "second", Type: "sqlite", Path: "/tmp/second.db"}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -416,8 +417,8 @@ func TestVersion2RecordStillLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if !strings.Contains(string(raw), "\"version\": 3") {
-		t.Errorf("file was not upgraded to version 3:\n%s", raw)
+	if !strings.Contains(string(raw), "\"version\": "+strconv.Itoa(datasource.Version)) {
+		t.Errorf("file was not upgraded to version %d:\n%s", datasource.Version, raw)
 	}
 	reloaded, err := datasource.Load(path)
 	if err != nil {
@@ -478,5 +479,135 @@ func TestFileTypeRejectsCredential(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "credential") {
 		t.Errorf("err = %q, want it to name the credential field", err)
+	}
+}
+
+// TestSSHBlockIsNormalizedAndStored pins the tunnel block: defaults, trimming
+// and the fact that only the passphrase variable name is persisted.
+func TestSSHBlockIsNormalizedAndStored(t *testing.T) {
+	store, path := newStore(t)
+	ds, err := store.Add(datasource.Spec{
+		Name:        "prod",
+		Type:        "mysql",
+		Host:        "db.internal",
+		PasswordEnv: "DB_PASS",
+		SSH: &datasource.SSH{
+			Alias:         "  prod-bastion ",
+			Auth:          "PASSWORD",
+			HostKeyCheck:  "NONE",
+			PassphraseEnv: "SSH_PASS",
+		},
+	})
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if ds.SSH == nil {
+		t.Fatal("ssh block was dropped")
+	}
+	if ds.SSH.Alias != "prod-bastion" || ds.SSH.Port != 22 || ds.SSH.Auth != "password" || ds.SSH.HostKeyCheck != "none" {
+		t.Errorf("ssh = %+v", ds.SSH)
+	}
+
+	reloaded, err := datasource.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got, ok := reloaded.Find("prod")
+	if !ok || got.SSH == nil || got.SSH.PassphraseEnv != "SSH_PASS" || got.SSH.HostKeyCheck != "none" {
+		t.Fatalf("reloaded = %+v", got)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, `"ssh"`) || !strings.Contains(text, `"passphrase_env": "SSH_PASS"`) {
+		t.Errorf("stored file lacks the ssh block:\n%s", text)
+	}
+	if strings.Contains(text, "hunter2") {
+		t.Errorf("stored file leaked a passphrase value:\n%s", text)
+	}
+	if !strings.Contains(text, `"version": 4`) {
+		t.Errorf("stored file is not version 4:\n%s", text)
+	}
+}
+
+// TestSSHBlockRejectsBadValues keeps typos at add time.
+func TestSSHBlockRejectsBadValues(t *testing.T) {
+	cases := []struct {
+		name string
+		spec datasource.Spec
+		want string
+	}{
+		{"file type", datasource.Spec{Name: "l", Type: "sqlite", Path: "/tmp/a.db", SSH: &datasource.SSH{Alias: "b"}}, "file based"},
+		{"auth", datasource.Spec{Name: "n", Type: "mysql", Host: "h", PasswordEnv: "P", SSH: &datasource.SSH{Alias: "b", Auth: "kerberos"}}, "ssh auth"},
+		{"host key", datasource.Spec{Name: "n", Type: "mysql", Host: "h", PasswordEnv: "P", SSH: &datasource.SSH{Alias: "b", HostKeyCheck: "tofu"}}, "host_key_check"},
+		{"no host", datasource.Spec{Name: "n", Type: "mysql", Host: "h", PasswordEnv: "P", SSH: &datasource.SSH{Auth: "agent"}}, "needs --ssh"},
+		{"port", datasource.Spec{Name: "n", Type: "mysql", Host: "h", PasswordEnv: "P", SSH: &datasource.SSH{Host: "b", Port: 70000}}, "out of range"},
+		{"password without env", datasource.Spec{Name: "n", Type: "mysql", Host: "h", PasswordEnv: "P", SSH: &datasource.SSH{Host: "b", Auth: "password"}}, "ssh-passphrase-env"},
+		{"bad env", datasource.Spec{Name: "n", Type: "mysql", Host: "h", PasswordEnv: "P", SSH: &datasource.SSH{Host: "b", PassphraseEnv: "not a name"}}, "passphrase_env"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _ := newStore(t)
+			_, err := store.Add(tc.spec)
+			var invalid *datasource.InvalidError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("err = %v, want InvalidError", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("message = %q, want it to contain %q", err.Error(), tc.want)
+			}
+		})
+	}
+}
+
+// TestOldSchemaVersionsStillLoad reads one record per historical version: the
+// fields are additive, so v1/v2/v3 must keep working unchanged.
+func TestOldSchemaVersionsStillLoad(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"v1", `{"version":1,"datasources":[{"id":"ds_1","name":"local","type":"sqlite","path":"/tmp/a.db"}]}`},
+		{"v2", `{"version":2,"datasources":[{"id":"ds_2","name":"app","type":"mysql","host":"db.internal","port":3306,"username":"app","password_env":"APP_PASS"}]}`},
+		{"v3", `{"version":3,"datasources":[{"id":"ds_3","name":"app3","type":"postgres","host":"pg.internal","port":5432,"username":"app","credential":"prod","database":"app"}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, datasource.FileName)
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			store, err := datasource.Load(path)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			items := store.List()
+			if len(items) != 1 {
+				t.Fatalf("items = %d, want 1", len(items))
+			}
+			if items[0].SSH != nil {
+				t.Errorf("old record gained an ssh block: %+v", items[0].SSH)
+			}
+			if items[0].Name == "" || items[0].Type == "" {
+				t.Errorf("record = %+v", items[0])
+			}
+			t.Logf("%s loaded: %+v", tc.name, items[0])
+		})
+	}
+}
+
+// TestNewerSchemaIsRefused makes a downgrade explicit instead of dropping
+// fields the binary does not know.
+func TestNewerSchemaIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), datasource.FileName)
+	if err := os.WriteFile(path, []byte(`{"version":99,"datasources":[]}`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := datasource.Load(path); err == nil {
+		t.Fatal("Load accepted a newer schema version")
 	}
 }

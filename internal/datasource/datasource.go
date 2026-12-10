@@ -31,10 +31,11 @@ const (
 )
 
 // Version is the on-disk schema version. Version 2 added the connection fields,
-// version 3 added the credential reference. Older records still load unchanged:
-// version 1 has id/name/type/path only, and version 2 resolves its password
-// through password_env exactly as before.
-const Version = 3
+// version 3 added the credential reference, version 4 added the SSH tunnel
+// block. Older records still load unchanged: version 1 has id/name/type/path
+// only, version 2 resolves its password through password_env exactly as before,
+// and version 3 keeps its credential reference.
+const Version = 4
 
 // Kind separates file-backed data sources from ones reached over a network.
 type Kind string
@@ -158,11 +159,42 @@ type NotFoundError struct{ Ref string }
 // Error implements error.
 func (e *NotFoundError) Error() string { return fmt.Sprintf("datasource: %q not found", e.Ref) }
 
+// SSH is the stored jump-host configuration. It keeps the *name* of the
+// environment variable holding a passphrase or password, never the value.
+type SSH struct {
+	Alias         string `json:"alias,omitempty"`
+	Host          string `json:"host,omitempty"`
+	Port          int    `json:"port,omitempty"`
+	User          string `json:"user,omitempty"`
+	IdentityFile  string `json:"identity_file,omitempty"`
+	PassphraseEnv string `json:"passphrase_env,omitempty"`
+	Auth          string `json:"auth,omitempty"`
+	HostKeyCheck  string `json:"host_key_check,omitempty"`
+	ProxyJump     string `json:"proxy_jump,omitempty"`
+}
+
+// Empty reports whether no tunnel option is set.
+func (s *SSH) Empty() bool {
+	if s == nil {
+		return true
+	}
+	return strings.TrimSpace(s.Alias) == "" &&
+		strings.TrimSpace(s.Host) == "" &&
+		s.Port == 0 &&
+		strings.TrimSpace(s.User) == "" &&
+		strings.TrimSpace(s.IdentityFile) == "" &&
+		strings.TrimSpace(s.PassphraseEnv) == "" &&
+		strings.TrimSpace(s.Auth) == "" &&
+		strings.TrimSpace(s.HostKeyCheck) == "" &&
+		strings.TrimSpace(s.ProxyJump) == ""
+}
+
 // Spec is one stored data source.
 //
 // PasswordEnv holds the *name* of an environment variable, and Credential holds
 // the name or id of a stored credential; the password itself is never part of a
-// record, of the file or of argv.
+// record, of the file or of argv. SSH describes a jump host and also stores only
+// an environment variable name for its secret.
 type Spec struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
@@ -176,6 +208,7 @@ type Spec struct {
 	Database    string            `json:"database,omitempty"`
 	TLS         string            `json:"tls,omitempty"`
 	Props       map[string]string `json:"props,omitempty"`
+	SSH         *SSH              `json:"ssh,omitempty"`
 }
 
 // file is the on-disk shape of datasources.json.
@@ -224,6 +257,12 @@ func Load(path string) (*Store, error) {
 	var f file
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("datasource: parse %s: %w", path, err)
+	}
+	// Older files are read as-is: every later version only added optional
+	// fields. A newer file is refused rather than silently dropping fields
+	// this binary would not understand.
+	if f.Version > Version {
+		return nil, &InvalidError{Msg: fmt.Sprintf("%s has version %d, newer than the supported %d", path, f.Version, Version)}
 	}
 	for _, item := range f.DataSources {
 		s.items = append(s.items, item)
@@ -358,8 +397,8 @@ func normalize(ds *Spec, typ Type) error {
 		if ds.Path == "" {
 			return &InvalidError{Msg: fmt.Sprintf("data source type %q requires a path", typ.Name)}
 		}
-		if ds.Host != "" || ds.Port != 0 || ds.Username != "" || ds.PasswordEnv != "" || ds.Credential != "" || ds.Database != "" || ds.TLS != "" || len(ds.Props) != 0 {
-			return &InvalidError{Msg: fmt.Sprintf("data source type %q is file based; host, port, username, password_env, credential, database, tls and properties do not apply", typ.Name)}
+		if ds.Host != "" || ds.Port != 0 || ds.Username != "" || ds.PasswordEnv != "" || ds.Credential != "" || ds.Database != "" || ds.TLS != "" || len(ds.Props) != 0 || !ds.SSH.Empty() {
+			return &InvalidError{Msg: fmt.Sprintf("data source type %q is file based; host, port, username, password_env, credential, database, tls, properties and ssh do not apply", typ.Name)}
 		}
 	case KindNetwork:
 		if ds.Path != "" {
@@ -387,6 +426,9 @@ func normalize(ds *Spec, typ Type) error {
 		if ds.PasswordEnv != "" && !validEnvName(ds.PasswordEnv) {
 			return &InvalidError{Msg: fmt.Sprintf("password_env %q is not a valid environment variable name", ds.PasswordEnv)}
 		}
+		if err := normalizeSSH(ds); err != nil {
+			return err
+		}
 	default:
 		return &InvalidError{Msg: fmt.Sprintf("data source type %q has no kind", typ.Name)}
 	}
@@ -407,6 +449,57 @@ func normalize(ds *Spec, typ Type) error {
 		}
 		ds.Props = props
 	}
+	return nil
+}
+
+// normalizeSSH trims and validates the tunnel block. Validation stops a typo at
+// `datasource add` time instead of leaving it to the first connect.
+func normalizeSSH(ds *Spec) error {
+	if ds.SSH.Empty() {
+		ds.SSH = nil
+		return nil
+	}
+	ssh := ds.SSH
+	ssh.Alias = strings.TrimSpace(ssh.Alias)
+	ssh.Host = strings.TrimSpace(ssh.Host)
+	ssh.User = strings.TrimSpace(ssh.User)
+	ssh.IdentityFile = strings.TrimSpace(ssh.IdentityFile)
+	ssh.PassphraseEnv = strings.TrimSpace(ssh.PassphraseEnv)
+	ssh.ProxyJump = strings.TrimSpace(ssh.ProxyJump)
+	ssh.Auth = strings.ToLower(strings.TrimSpace(ssh.Auth))
+	if ssh.Auth == "" {
+		ssh.Auth = "key"
+	}
+	switch ssh.Auth {
+	case "key", "agent", "password":
+	default:
+		return &InvalidError{Msg: fmt.Sprintf("ssh auth %q is not supported (use key, agent, password)", ssh.Auth)}
+	}
+	ssh.HostKeyCheck = strings.ToLower(strings.TrimSpace(ssh.HostKeyCheck))
+	if ssh.HostKeyCheck == "" {
+		ssh.HostKeyCheck = "known_hosts"
+	}
+	switch ssh.HostKeyCheck {
+	case "known_hosts", "none":
+	default:
+		return &InvalidError{Msg: fmt.Sprintf("ssh host_key_check %q is not supported (use known_hosts, none)", ssh.HostKeyCheck)}
+	}
+	if ssh.Alias == "" && ssh.Host == "" {
+		return &InvalidError{Msg: "ssh needs --ssh <alias> or --ssh-host"}
+	}
+	if ssh.Port == 0 {
+		ssh.Port = 22
+	}
+	if ssh.Port < 1 || ssh.Port > 65535 {
+		return &InvalidError{Msg: fmt.Sprintf("ssh port %d is out of range 1-65535", ssh.Port)}
+	}
+	if ssh.PassphraseEnv != "" && !validEnvName(ssh.PassphraseEnv) {
+		return &InvalidError{Msg: fmt.Sprintf("ssh passphrase_env %q is not a valid environment variable name", ssh.PassphraseEnv)}
+	}
+	if ssh.Auth == "password" && ssh.PassphraseEnv == "" {
+		return &InvalidError{Msg: "ssh auth password needs --ssh-passphrase-env: the password is never accepted on the command line"}
+	}
+	ds.SSH = ssh
 	return nil
 }
 
