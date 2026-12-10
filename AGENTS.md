@@ -10,8 +10,8 @@ go vet ./...
 go test ./...
 ```
 
-- Go 版本下限由 `modernc.org/sqlite` 决定，`go.mod` 里写的是本机能用的最低 `go`
-  指令；不要为了用新语法随手抬高它。
+- Go 版本下限由 `go.mod` 的 `go` 指令决定（目前 1.27，`modernc.org/sqlite`
+  自身要求 1.26）；不要为了用新语法随手抬高它。
 - 直接依赖只有三个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
   `modernc.org/sqlite`。加新依赖前先问：能不能用标准库做。
 - 不要引入 viper 或第二个 CLI 框架；flag 解析与命令树都在 cobra/pflag 里完成。
