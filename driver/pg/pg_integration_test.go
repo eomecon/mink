@@ -93,6 +93,9 @@ func TestIntegrationAgainstServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("timestamptz %#v is not RFC3339: %v", row[5], err)
 	}
+	if got, want := row[5], "2024-01-01T19:04:05.123456Z"; got != want {
+		t.Errorf("timestamptz = %#v, want %q", got, want)
+	}
 	want := time.Date(2024, 1, 2, 3, 4, 5, 123456000, time.FixedZone("+08", 8*3600))
 	if !tstz.Equal(want) {
 		t.Errorf("timestamptz = %s, want instant %s", tstz, want)

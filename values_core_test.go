@@ -106,7 +106,7 @@ func init() {
 			}},
 		}
 		return sql.OpenDB(fakeConnector{rows: rows}), nil
-	}})
+	}, TimeHint: mink.TimeHintDeclared})
 }
 
 // TestPostgresValueShapesGoThroughExec drives the same value shapes pgx
@@ -134,7 +134,7 @@ func TestPostgresValueShapesGoThroughExec(t *testing.T) {
 		"0.12345678901234567890123456789",
 		"2024-01-02",
 		"2024-01-02T03:04:05.123456",
-		"2024-01-02T03:04:05+08:00",
+		"2024-01-01T19:04:05Z",
 		"AP8=",
 		`{"b":1,"a":2}`,
 		"{1,2,3}",

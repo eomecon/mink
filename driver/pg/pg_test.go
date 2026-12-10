@@ -241,7 +241,7 @@ func TestNumericFormatting(t *testing.T) {
 		"-Infinity",
 	}
 	for _, want := range cases {
-		got, enc := mink.NormalizeColumnValue(numeric(t, want), "NUMERIC", "")
+		got, enc := mink.NormalizeColumnValue(numeric(t, want), "NUMERIC", mink.TimeHintDeclared, "")
 		if got != want {
 			t.Errorf("numeric %q = %#v", want, got)
 		}
@@ -258,7 +258,7 @@ func TestNumericFormatting(t *testing.T) {
 		if err := pgtype.NewMap().Scan(pgtype.NumericOID, pgtype.TextFormatCode, []byte(want), &text); err != nil {
 			t.Fatalf("decode numeric text %q: %v", want, err)
 		}
-		got, _ := mink.NormalizeColumnValue(text, "NUMERIC", "")
+		got, _ := mink.NormalizeColumnValue(text, "NUMERIC", mink.TimeHintDeclared, "")
 		if got != want {
 			t.Errorf("numeric text %q = %#v", want, got)
 		}
@@ -278,7 +278,7 @@ func TestDecodedValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("date.Value: %v", err)
 	}
-	if got, _ := mink.NormalizeColumnValue(dateValue, "DATE", ""); got != "2024-01-02" {
+	if got, _ := mink.NormalizeColumnValue(dateValue, "DATE", mink.TimeHintDeclared, ""); got != "2024-01-02" {
 		t.Errorf("date = %#v", got)
 	}
 
@@ -290,7 +290,7 @@ func TestDecodedValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("timestamp.Value: %v", err)
 	}
-	if got, _ := mink.NormalizeColumnValue(tsValue, "TIMESTAMP", ""); got != "2024-01-02T03:04:05.123456" {
+	if got, _ := mink.NormalizeColumnValue(tsValue, "TIMESTAMP", mink.TimeHintDeclared, ""); got != "2024-01-02T03:04:05.123456" {
 		t.Errorf("timestamp = %#v", got)
 	}
 
@@ -302,7 +302,12 @@ func TestDecodedValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("timestamptz.Value: %v", err)
 	}
-	rendered, _ := mink.NormalizeColumnValue(tstzValue, "TIMESTAMPTZ", "")
+	rendered, _ := mink.NormalizeColumnValue(tstzValue, "TIMESTAMPTZ", mink.TimeHintDeclared, "")
+	// The instant is kept and rendered in UTC: the server's original offset is
+	// not part of the value, so it must not leak into the output.
+	if got, want := rendered, "2024-01-01T19:04:05.123456Z"; got != want {
+		t.Errorf("timestamptz = %#v, want %q", got, want)
+	}
 	parsed, err := time.Parse(time.RFC3339Nano, rendered.(string))
 	if err != nil {
 		t.Fatalf("timestamptz %q is not RFC3339: %v", rendered, err)
@@ -320,12 +325,12 @@ func TestDecodedValues(t *testing.T) {
 	if enc != mink.EncodingBase64 {
 		t.Errorf("bytea encoding = %q, want base64", enc)
 	}
-	if got, gotEnc := mink.NormalizeColumnValue(raw, "BYTEA", enc); got != base64.StdEncoding.EncodeToString(raw) || gotEnc != mink.EncodingBase64 {
+	if got, gotEnc := mink.NormalizeColumnValue(raw, "BYTEA", mink.TimeHintDeclared, enc); got != base64.StdEncoding.EncodeToString(raw) || gotEnc != mink.EncodingBase64 {
 		t.Errorf("bytea = %#v/%q", got, gotEnc)
 	}
 
 	jsonb := []byte(`{"b": 1, "a": [2, 3]}`)
-	if got, gotEnc := mink.NormalizeColumnValue(jsonb, "JSONB", mink.ColumnEncoding("JSONB", nil)); got != string(jsonb) || gotEnc != "" {
+	if got, gotEnc := mink.NormalizeColumnValue(jsonb, "JSONB", mink.TimeHintDeclared, mink.ColumnEncoding("JSONB", nil)); got != string(jsonb) || gotEnc != "" {
 		t.Errorf("jsonb = %#v/%q, want the server text unchanged", got, gotEnc)
 	}
 
@@ -336,7 +341,7 @@ func TestDecodedValues(t *testing.T) {
 	if array != "{1,2,3}" {
 		t.Errorf("array = %q, want PostgreSQL text", array)
 	}
-	if got, _ := mink.NormalizeColumnValue(array, "_INT4", ""); got != "{1,2,3}" {
+	if got, _ := mink.NormalizeColumnValue(array, "_INT4", mink.TimeHintDeclared, ""); got != "{1,2,3}" {
 		t.Errorf("array = %#v", got)
 	}
 }

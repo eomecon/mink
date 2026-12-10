@@ -220,10 +220,13 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 - **时间保持服务器原文（MySQL）**：MySQL 的 `DATETIME`/`TIMESTAMP`/`DATE` 不经过驱动的
   `parseTime`，原样以字符串返回，不做时区换算。
 - **PostgreSQL 时间按声明类型成形**：pgx 把 `date`/`timestamp`/`timestamptz` 交给 mink
-  时是 `time.Time`，所以按类型输出：`date` → `YYYY-MM-DD`；无时区的 `timestamp` →
-  `YYYY-MM-DDTHH:MM:SS[.fraction]`，不加 `Z`；`timestamptz` → RFC3339Nano，保留值自身
-  的偏移。pgx 的 stdlib 适配会把 `timestamptz` 解码到进程本地时区（瞬时不改变），所以
-  偏移通常是客户端本地偏移。SQLite 的 `DATE`/`TIMESTAMP` 列也按这两个布局输出。
+  时是 `time.Time`。`date` → `YYYY-MM-DD`；无时区的 `timestamp` →
+  `YYYY-MM-DDTHH:MM:SS[.fraction]`，不加 `Z`；`timestamptz` → RFC3339Nano，统一按 UTC
+  输出（`Z` 结尾）。瞬时不丢，但服务器渲染时的原始偏移不可恢复；要看服务器原文就用
+  `col::text`。同一条记录在东京和上海的机器上输出相同，`--full` 结果可以哈希比对。
+- **SQLite 时间一律是瞬时**：SQLite 不强制列类型，`TIMESTAMP`/`DATETIME` 只是提示。驱动
+  声明所有 `time.Time` 按 UTC 的 RFC3339Nano 输出，所以 `'2026-12-11T05:00:00Z'` 仍是
+  `2026-12-11T05:00:00Z`，不会因为列声明成 `TIMESTAMP` 就吞掉 `Z`。
 - **PostgreSQL 数值不过 `float64`**：`numeric`/`decimal` 以服务器文本发送，`NaN`、
   `Infinity`、`-Infinity` 与高精度小数都原样输出；`money` 同样是服务器原文（受
   `lc_monetary` 影响，可能是 `$1,234.56` 这种形式）。若驱动把 `pgtype.Numeric` 作为

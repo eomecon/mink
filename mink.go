@@ -65,6 +65,27 @@ const (
 	TLSVerifyFull = "verify-full"
 )
 
+// TimeHint tells the core how a driver's time.Time values should be rendered.
+//
+// The zero value keeps the historical behavior: every time.Time is an absolute
+// instant and is printed as RFC3339Nano in UTC. A driver whose columns
+// distinguish zoned instants from zone-less wall-clock values opts into
+// TimeHintDeclared, which lets the declared column type pick the shape.
+type TimeHint int
+
+const (
+	// TimeHintUTC renders every time.Time as an RFC3339Nano instant in UTC.
+	// Use it when the declared column type is only a hint a database may not
+	// enforce (SQLite has no real column types).
+	TimeHintUTC TimeHint = iota
+	// TimeHintDeclared renders by declared type: DATE as a date, TIMESTAMP
+	// without a zone suffix, and anything else, TIMESTAMPTZ included, as an
+	// RFC3339Nano instant in UTC. The original offset of a timestamptz is not
+	// recoverable, so keeping the instant stable beats echoing the process's
+	// local zone.
+	TimeHintDeclared
+)
+
 // DefaultTLS is the mode used when Spec.TLS is empty: no TLS.
 const DefaultTLS = TLSDisable
 
@@ -102,6 +123,9 @@ type OpenFunc func(ctx context.Context, spec Spec) (*sql.DB, error)
 type Driver struct {
 	Type string
 	Open OpenFunc
+	// TimeHint selects how the core renders the time.Time values this driver
+	// returns. The zero value keeps the UTC instant rendering.
+	TimeHint TimeHint
 }
 
 var (
@@ -125,7 +149,7 @@ func Register(d Driver) {
 	if _, ok := drivers[typ]; ok {
 		panic("mink: driver " + typ + " registered twice")
 	}
-	drivers[typ] = Driver{Type: typ, Open: d.Open}
+	drivers[typ] = Driver{Type: typ, Open: d.Open, TimeHint: d.TimeHint}
 }
 
 // Drivers returns the registered driver types, sorted.
@@ -222,8 +246,9 @@ type Batch struct {
 // underlying connection, which keeps :memory: databases stable across
 // statements.
 type Conn struct {
-	driver string
-	db     *sql.DB
+	driver   string
+	timeHint TimeHint
+	db       *sql.DB
 
 	mu     sync.Mutex
 	closed bool
@@ -249,7 +274,7 @@ func Open(ctx context.Context, spec Spec) (*Conn, error) {
 		db.Close()
 		return nil, fmt.Errorf("mink: open %s: %w", d.Type, err)
 	}
-	return &Conn{driver: d.Type, db: db}, nil
+	return &Conn{driver: d.Type, timeHint: d.TimeHint, db: db}, nil
 }
 
 // Driver reports the resolved driver type.
@@ -396,7 +421,7 @@ func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) err
 			if enc := ColumnEncoding(declared[i], v); enc != "" || v != nil {
 				encodings[i] = enc
 			}
-			row[i], encodings[i] = NormalizeColumnValue(v, declared[i], encodings[i])
+			row[i], encodings[i] = NormalizeColumnValue(v, declared[i], c.timeHint, encodings[i])
 		}
 		res.Rows = append(res.Rows, row)
 	}
