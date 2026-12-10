@@ -3,12 +3,12 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/eomecon/mink"
-	"github.com/eomecon/mink/driver/sqlite"
 	"github.com/eomecon/mink/internal/datasource"
 	"github.com/eomecon/mink/internal/output"
 
@@ -18,15 +18,77 @@ import (
 // One-line usages, reused by error messages so a missing flag still tells the
 // caller exactly what to type.
 const (
-	usageDatasourceAdd    = `mink datasource add --name <name> --type <sqlite|sqlite3> --path <file|:memory:>`
+	usageDatasourceAdd    = `mink datasource add --name <name> --type <type> --path <file|:memory:>` + "\n" + `  mink datasource add --name <name> --type <type> --host <host> [--port <n>] [--username <user>] [--password-env <ENV>] [--database <db>] [--tls <mode>] [--property <key=value> ...]`
 	usageDatasourceList   = `mink datasource list`
 	usageDatasourceRef    = `mink datasource %s <name|uuid>`
 	usageDatasourceTarget = `mink datasource add|list|show|remove|test`
 )
 
 // toOutput converts a stored record into its JSON shape.
-func toOutput(ds datasource.DataSource) output.DataSource {
-	return output.DataSource{ID: ds.ID, Name: ds.Name, Type: ds.Type, Path: ds.Path}
+func toOutput(ds datasource.Spec) output.DataSource {
+	return output.DataSource{
+		ID:          ds.ID,
+		Name:        ds.Name,
+		Type:        ds.Type,
+		Path:        ds.Path,
+		Host:        ds.Host,
+		Port:        ds.Port,
+		Username:    ds.Username,
+		PasswordEnv: ds.PasswordEnv,
+		Database:    ds.Database,
+		TLS:         ds.TLS,
+		Props:       ds.Props,
+	}
+}
+
+// lookupEnv resolves an environment variable, letting tests inject a fake.
+func (a *App) lookupEnv(name string) (string, bool) {
+	if a.LookupEnv != nil {
+		return a.LookupEnv(name)
+	}
+	return os.LookupEnv(name)
+}
+
+// openSpec maps a stored record onto a library Spec. The password is resolved
+// here, from the environment, and never stored or echoed.
+func (a *App) openSpec(ds datasource.Spec) (mink.Spec, error) {
+	typ, ok := datasource.LookupType(ds.Type)
+	if !ok {
+		return mink.Spec{}, &datasource.InvalidError{Msg: fmt.Sprintf("unknown data source type %q", ds.Type)}
+	}
+	spec := mink.Spec{
+		Driver:   typ.Driver,
+		DSN:      ds.Path,
+		Path:     ds.Path,
+		Host:     ds.Host,
+		Port:     ds.Port,
+		Username: ds.Username,
+		Database: ds.Database,
+		TLS:      ds.TLS,
+		Props:    ds.Props,
+	}
+	if typ.Kind == datasource.KindNetwork {
+		password, err := datasource.Password(ds, a.lookupEnv)
+		if err != nil {
+			return mink.Spec{}, err
+		}
+		spec.Password = password
+	}
+	return spec, nil
+}
+
+// failOpen reports a failure that happened before or while opening a data
+// source, with the code that matches its cause.
+func (a *App) failOpen(ds datasource.Spec, err error) error {
+	var missing *datasource.CredentialError
+	if errors.As(err, &missing) {
+		return a.fail(output.CodeMissingCredential, missing.Error())
+	}
+	var invalid *datasource.InvalidError
+	if errors.As(err, &invalid) {
+		return a.fail(output.CodeInvalidArgument, invalid.Error())
+	}
+	return a.fail(output.CodeConnect, fmt.Sprintf("datasource %q: %v", ds.Name, err))
 }
 
 func (a *App) datasourceCmd() *cobra.Command {
@@ -35,8 +97,9 @@ func (a *App) datasourceCmd() *cobra.Command {
 		Short: "Add, list, show, remove and test saved data sources",
 		Long: `Data sources live in ~/.mink/datasources.json (mode 0600).
 
-A data source is referenced by name or by its id. v1 stores no credentials: the
-file holds a local path only.`,
+A data source is referenced by name or by its id. Credentials are never stored:
+a record keeps the name of the environment variable that holds the password,
+and the value is read at connect time.`,
 		Example: `  mink datasource list
   mink datasource show local
   mink datasource test local`,
@@ -56,47 +119,110 @@ file holds a local path only.`,
 }
 
 func (a *App) datasourceAddCmd() *cobra.Command {
-	var name, path string
-	typ := newEnumFlag(sqlite.Type, sqlite.Type, []string{sqlite.Type}, map[string]string{sqlite.AliasType: sqlite.Type})
+	var (
+		name        string
+		path        string
+		host        string
+		username    string
+		passwordEnv string
+		database    string
+		tlsMode     string
+		port        int
+		props       []string
+	)
+	typ := newEnumFlag("type", "sqlite", datasource.TypeNames(), nil)
 	cmd := &cobra.Command{
 		Use:   "add",
 		Short: "Save a data source",
-		Long: `Save a data source under a unique name. Relative paths are resolved to absolute
-paths so later runs from another directory still reach the same file.`,
+		Long: `Save a data source under a unique name.
+
+File types (sqlite, sqlite3) need --path; relative paths are resolved to
+absolute ones so later runs from another directory still reach the same file.
+Network types (the MySQL protocol family) need --host and take --port,
+--username, --password-env, --database, --tls and --property.
+
+The password itself is never accepted on the command line: --password-env names
+an environment variable, and the value is read only when connecting.`,
 		Example: `  mink datasource add --name local --type sqlite --path ./app.db
   mink datasource add --name scratch --path :memory:
-  mink datasource add --name app --type sqlite3 --path /tmp/app.db`,
+  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --password-env APP_DB_PASSWORD --database app
+  mink datasource add --name tidb --type tidb --host tidb.internal --password-env TIDB_PASSWORD --tls skip-verify`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if strings.TrimSpace(name) == "" {
 				return usagef("--name is required. usage: " + usageDatasourceAdd)
 			}
-			if strings.TrimSpace(path) == "" {
-				return usagef("--path is required. usage: " + usageDatasourceAdd)
+			spec := datasource.Spec{
+				Name:        name,
+				Type:        typ.String(),
+				Host:        host,
+				Port:        port,
+				Username:    username,
+				PasswordEnv: passwordEnv,
+				Database:    database,
+				TLS:         tlsMode,
 			}
-			resolved, err := normalizePath(path)
+			if strings.TrimSpace(path) != "" {
+				resolved, err := normalizePath(path)
+				if err != nil {
+					return a.fail(output.CodeInvalidArgument, err.Error())
+				}
+				spec.Path = resolved
+			}
+			parsed, err := parseProperties(props)
 			if err != nil {
-				return a.fail(output.CodeInvalidArgument, err.Error())
+				return err
 			}
+			spec.Props = parsed
+
 			store, err := a.store()
 			if err != nil {
 				return a.fail(output.CodeStore, err.Error())
 			}
-			ds, err := store.Add(datasource.DataSource{Name: name, Type: typ.String(), Path: resolved})
+			ds, err := store.Add(spec)
 			if err != nil {
 				var exists *datasource.ExistsError
-				if errors.As(err, &exists) {
+				var invalid *datasource.InvalidError
+				switch {
+				case errors.As(err, &exists):
 					return a.fail(output.CodeConflict, err.Error())
+				case errors.As(err, &invalid):
+					return a.fail(output.CodeInvalidArgument, err.Error())
+				default:
+					return a.fail(output.CodeStore, err.Error())
 				}
-				return a.fail(output.CodeStore, err.Error())
 			}
 			return a.emit(output.Success(map[string]any{"datasource": toOutput(ds)}))
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "data source name, unique (required)")
-	cmd.Flags().Var(typ, "type", "data source type, one of: "+typ.Values())
-	cmd.Flags().StringVar(&path, "path", "", "SQLite file path or :memory: (required)")
+	cmd.Flags().Var(typ, "type", "data source type, one of: "+datasource.TypeHelp())
+	cmd.Flags().StringVar(&path, "path", "", "file path or :memory: (file types, required)")
+	cmd.Flags().StringVar(&host, "host", "", "server host (network types, required)")
+	cmd.Flags().IntVar(&port, "port", 0, "server port (default: the type's default port)")
+	cmd.Flags().StringVar(&username, "username", "", "user name (network types)")
+	cmd.Flags().StringVar(&passwordEnv, "password-env", "", "environment variable that holds the password; the password itself is never stored")
+	cmd.Flags().StringVar(&database, "database", "", "database (schema) name (network types)")
+	cmd.Flags().StringVar(&tlsMode, "tls", "", "TLS mode, one of: "+strings.Join(mink.TLSModes(), ", ")+" (default "+mink.DefaultTLS+")")
+	cmd.Flags().StringArrayVar(&props, "property", nil, "extra driver parameter, key=value, repeatable")
 	return cmd
+}
+
+// parseProperties turns repeated key=value flags into a map.
+func parseProperties(raw []string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(raw))
+	for _, item := range raw {
+		key, value, ok := strings.Cut(item, "=")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
+			return nil, usagef("--property %q must be key=value. usage: %s", item, usageDatasourceAdd)
+		}
+		out[key] = strings.TrimSpace(value)
+	}
+	return out, nil
 }
 
 func (a *App) datasourceListCmd() *cobra.Command {
@@ -197,9 +323,13 @@ is a normal envelope with success=false and code connect_failed.`,
 			if !ok {
 				return a.fail(output.CodeNotFound, fmt.Sprintf("datasource %q not found", args[0]))
 			}
+			spec, err := a.openSpec(ds)
+			if err != nil {
+				return a.failOpen(ds, err)
+			}
 			ctx := a.ctx()
 			start := time.Now()
-			conn, err := mink.Open(ctx, mink.Spec{Driver: ds.Type, DSN: ds.Path})
+			conn, err := mink.Open(ctx, spec)
 			if err != nil {
 				return a.fail(output.CodeConnect, fmt.Sprintf("datasource %q: %v", ds.Name, err))
 			}

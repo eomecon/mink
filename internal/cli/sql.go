@@ -80,8 +80,13 @@ Exit code is 0 when success is true and 1 otherwise.`,
 				return a.fail(output.CodeNotFound, fmt.Sprintf("datasource %q not found", datasourceRef))
 			}
 
+			spec, err := a.openSpec(ds)
+			if err != nil {
+				return a.failOpen(ds, err)
+			}
+
 			ctx := a.ctx()
-			conn, err := mink.Open(ctx, mink.Spec{Driver: ds.Type, DSN: ds.Path})
+			conn, err := mink.Open(ctx, spec)
 			if err != nil {
 				return a.fail(output.CodeConnect, fmt.Sprintf("datasource %q: %v", ds.Name, err))
 			}

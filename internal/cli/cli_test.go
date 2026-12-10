@@ -3,11 +3,17 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/eomecon/mink/internal/cli"
+
+	// The test binary registers the real drivers. Production registration is
+	// the entry point's job (cmd/mink); internal/cli itself imports no driver.
+	_ "github.com/eomecon/mink/driver/mysql"
+	_ "github.com/eomecon/mink/driver/sqlite"
 )
 
 // run executes one CLI run against a private home directory.
@@ -260,7 +266,188 @@ func TestVersion(t *testing.T) {
 		t.Errorf("data = %v", data)
 	}
 	drivers := data["drivers"].([]any)
-	if len(drivers) != 2 || drivers[0] != "sqlite" || drivers[1] != "sqlite3" {
-		t.Errorf("drivers = %v", drivers)
+	want := []string{"mysql", "sqlite", "sqlite3"}
+	if len(drivers) != len(want) {
+		t.Fatalf("drivers = %v, want %v", drivers, want)
+	}
+	for i, name := range want {
+		if drivers[i] != name {
+			t.Errorf("drivers[%d] = %v, want %q", i, drivers[i], name)
+		}
+	}
+}
+
+// TestDatasourceAddNetwork covers network flags, defaults and stored shape.
+func TestDatasourceAddNetwork(t *testing.T) {
+	home := t.TempDir()
+	code, stdout, _ := run(t, home, "datasource", "add", "--name", "app", "--type", "tidb",
+		"--host", "db.internal", "--username", "app", "--password-env", "APP_DB_PASSWORD",
+		"--database", "app", "--tls", "skip-verify", "--property", "timeout=5s")
+	if code != 0 {
+		t.Fatalf("add exit = %d\n%s", code, stdout)
+	}
+	ds := envelope(t, stdout)["data"].(map[string]any)["datasource"].(map[string]any)
+	if ds["type"] != "tidb" || ds["host"] != "db.internal" || ds["port"].(float64) != 4000 {
+		t.Errorf("datasource = %v", ds)
+	}
+	if ds["tls"] != "skip-verify" || ds["password_env"] != "APP_DB_PASSWORD" || ds["database"] != "app" {
+		t.Errorf("datasource = %v", ds)
+	}
+	if props, ok := ds["props"].(map[string]any); !ok || props["timeout"] != "5s" {
+		t.Errorf("props = %v", ds["props"])
+	}
+	if strings.Contains(stdout, "password\"") {
+		t.Errorf("add output leaks a password field:\n%s", stdout)
+	}
+
+	// Show must resolve the same record after a reload.
+	code, stdout, _ = run(t, home, "datasource", "show", "app")
+	if code != 0 {
+		t.Fatalf("show exit = %d\n%s", code, stdout)
+	}
+	shown := envelope(t, stdout)["data"].(map[string]any)["datasource"].(map[string]any)
+	if shown["port"].(float64) != 4000 || shown["password_env"] != "APP_DB_PASSWORD" {
+		t.Errorf("shown = %v", shown)
+	}
+}
+
+// TestMissingCredentialEnvelope pins the failure shape for an unresolvable
+// password: a normal envelope, code missing_credential, exit 1.
+func TestMissingCredentialEnvelope(t *testing.T) {
+	home := t.TempDir()
+	if code, stdout, _ := run(t, home, "datasource", "add", "--name", "x", "--type", "mysql",
+		"--host", "127.0.0.1", "--database", "app"); code != 0 {
+		t.Fatalf("add exit = %d\n%s", code, stdout)
+	}
+	code, stdout, _ := run(t, home, "sql", "execute", "--datasource", "x", "--command", "select 1")
+	if code != 1 {
+		t.Fatalf("execute exit = %d, want 1\n%s", code, stdout)
+	}
+	env := envelope(t, stdout)
+	if env["success"] != false || env["results"] != nil {
+		t.Fatalf("envelope = %v", env)
+	}
+	errObj := env["error"].(map[string]any)
+	if errObj["code"] != "missing_credential" {
+		t.Errorf("code = %v, want missing_credential", errObj["code"])
+	}
+	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "password-env") {
+		t.Errorf("message = %q, want it to point at --password-env", msg)
+	}
+
+	// A configured variable that is unset names the variable itself.
+	const absent = "MINK_TEST_ABSENT_CREDENTIAL"
+	if old, ok := os.LookupEnv(absent); ok {
+		os.Unsetenv(absent)
+		t.Cleanup(func() { os.Setenv(absent, old) })
+	}
+	if code, stdout, _ := run(t, home, "datasource", "add", "--name", "y", "--type", "mysql",
+		"--host", "127.0.0.1", "--password-env", absent); code != 0 {
+		t.Fatalf("add exit = %d\n%s", code, stdout)
+	}
+	code, stdout, _ = run(t, home, "sql", "execute", "--datasource", "y", "--command", "select 1")
+	if code != 1 {
+		t.Fatalf("execute exit = %d, want 1\n%s", code, stdout)
+	}
+	msg, _ := envelope(t, stdout)["error"].(map[string]any)["message"].(string)
+	if !strings.Contains(msg, absent) {
+		t.Errorf("message = %q, want it to name %s", msg, absent)
+	}
+}
+
+// TestDatasourceAddValidationEnvelopes covers the two flag-value failures as
+// JSON envelopes rather than panics or plain text.
+func TestDatasourceAddValidationEnvelopes(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "unsupported tls",
+			args: []string{"datasource", "add", "--name", "x", "--type", "mysql", "--host", "h", "--tls", "require"},
+			want: "tls \"require\" is not supported",
+		},
+		{
+			name: "missing host",
+			args: []string{"datasource", "add", "--name", "x", "--type", "mysql", "--database", "app"},
+			want: "requires --host",
+		},
+		{
+			name: "password in argv is not a flag",
+			args: []string{"datasource", "add", "--name", "x", "--type", "mysql", "--host", "h", "--password", "s3cret"},
+			want: "unknown flag: --password",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, _ := run(t, t.TempDir(), tc.args...)
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1\n%s", code, stdout)
+			}
+			env := envelope(t, stdout)
+			errObj := env["error"].(map[string]any)
+			if msg, _ := errObj["message"].(string); !strings.Contains(msg, tc.want) {
+				t.Errorf("message = %q, want it to contain %q", msg, tc.want)
+			}
+			if strings.Contains(stdout, "s3cret") {
+				t.Errorf("output echoes the argv secret:\n%s", stdout)
+			}
+		})
+	}
+}
+
+// TestDatasourceAddHelpListsTypes keeps discovery honest: the type values and
+// their default ports must be visible without reading the source.
+func TestDatasourceAddHelpListsTypes(t *testing.T) {
+	code, stdout, _ := run(t, t.TempDir(), "datasource", "add", "--help")
+	if code != 0 {
+		t.Fatalf("help exit = %d\n%s", code, stdout)
+	}
+	for _, want := range []string{
+		"mysql (3306)", "mariadb (3306)", "tidb (4000)", "greatsql (3306)",
+		"starrocks (9030)", "doris (9030)", "oceanbase (2881)", "sqlite (file)",
+		"--password-env", "--tls", "disable, skip-verify, preferred, verify-full",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("help does not mention %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestOldDatasourceFileStillWorks keeps pre-existing ~/.mink/datasources.json
+// files readable through the CLI.
+func TestOldDatasourceFileStillWorks(t *testing.T) {
+	home := t.TempDir()
+	old := `{
+  "version": 1,
+  "datasources": [
+    {
+      "id": "ds_37db451686d8",
+      "name": "demo",
+      "type": "sqlite",
+      "path": "/tmp/demo.db"
+    }
+  ]
+}
+`
+	if err := os.WriteFile(filepath.Join(home, "datasources.json"), []byte(old), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	code, stdout, _ := run(t, home, "datasource", "show", "demo")
+	if code != 0 {
+		t.Fatalf("show exit = %d\n%s", code, stdout)
+	}
+	ds := envelope(t, stdout)["data"].(map[string]any)["datasource"].(map[string]any)
+	if ds["type"] != "sqlite" || ds["path"] != "/tmp/demo.db" {
+		t.Errorf("datasource = %v", ds)
+	}
+	code, stdout, _ = run(t, home, "datasource", "list")
+	if code != 0 {
+		t.Fatalf("list exit = %d\n%s", code, stdout)
+	}
+	data := envelope(t, stdout)["data"].(map[string]any)
+	if data["count"].(float64) != 1 {
+		t.Errorf("count = %v, want 1", data["count"])
 	}
 }

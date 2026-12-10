@@ -55,13 +55,44 @@ var ErrClosed = errors.New("mink: connection is closed")
 // ErrNoStatements is returned when Exec is called with no statements.
 var ErrNoStatements = errors.New("mink: no statements to execute")
 
+// TLS modes accepted in Spec.TLS. A driver maps them onto whatever its
+// transport can express and must reject a mode it cannot, instead of falling
+// back to plaintext.
+const (
+	TLSDisable    = "disable"
+	TLSSkipVerify = "skip-verify"
+	TLSPreferred  = "preferred"
+	TLSVerifyFull = "verify-full"
+)
+
+// DefaultTLS is the mode used when Spec.TLS is empty: no TLS.
+const DefaultTLS = TLSDisable
+
+// TLSModes returns the accepted TLS modes in documented order.
+func TLSModes() []string {
+	return []string{TLSDisable, TLSSkipVerify, TLSPreferred, TLSVerifyFull}
+}
+
 // Spec describes how to reach a data source.
 //
-// Driver is a registered driver type ("sqlite", "sqlite3"). DSN is the
-// driver-specific target: for SQLite a file path or ":memory:".
+// Driver is a registered driver type ("sqlite", "mysql"). DSN is a
+// driver-specific target string; drivers that reach a server read the
+// connection fields instead.
+//
+// Password is the resolved secret, never a stored one: mink persists nothing,
+// and callers are expected to read the password from the environment at open
+// time. Props carries extra driver parameters.
 type Spec struct {
-	Driver string
-	DSN    string
+	Driver   string
+	DSN      string
+	Path     string
+	Host     string
+	Port     int
+	Username string
+	Password string
+	Database string
+	TLS      string
+	Props    map[string]string
 }
 
 // OpenFunc opens a database handle for a Spec.
@@ -203,8 +234,8 @@ func Open(ctx context.Context, spec Spec) (*Conn, error) {
 	if strings.TrimSpace(spec.Driver) == "" {
 		return nil, errors.New("mink: spec.Driver is required")
 	}
-	if strings.TrimSpace(spec.DSN) == "" {
-		return nil, errors.New("mink: spec.DSN is required")
+	if strings.TrimSpace(spec.DSN) == "" && strings.TrimSpace(spec.Path) == "" && strings.TrimSpace(spec.Host) == "" {
+		return nil, errors.New("mink: spec needs a DSN, a path or a host")
 	}
 	d, ok := DriverFor(spec.Driver)
 	if !ok {
@@ -332,10 +363,9 @@ func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) err
 	cols := make([][3]string, len(types))
 	encodings := make([]string, len(types))
 	for i, t := range types {
-		cols[i] = [3]string{columnName(t.Name(), seen), t.DatabaseTypeName(), ""}
-		if isBinaryType(t.DatabaseTypeName()) {
-			encodings[i] = EncodingBase64
-		}
+		name := strings.TrimSpace(t.DatabaseTypeName())
+		cols[i] = [3]string{columnName(t.Name(), seen), name, ""}
+		encodings[i] = ColumnEncoding(name, nil)
 	}
 
 	values := make([]any, len(types))
@@ -353,6 +383,13 @@ func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) err
 		}
 		row := make([]any, len(values))
 		for i, v := range values {
+			// Some drivers (SQLite among them) report no type for an
+			// expression column. The first value seen labels the column so
+			// the envelope never carries an unnamed type.
+			cols[i][1] = ColumnTypeName(cols[i][1], v)
+			if encodings[i] == "" {
+				encodings[i] = ColumnEncoding(cols[i][1], v)
+			}
 			row[i], encodings[i] = NormalizeValue(v, encodings[i])
 		}
 		res.Rows = append(res.Rows, row)

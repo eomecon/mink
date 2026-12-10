@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -44,11 +45,14 @@ type App struct {
 	// (~/.mink).
 	Home    string
 	Version string
+	// LookupEnv resolves environment variables such as a data source's
+	// PasswordEnv. Empty means os.LookupEnv; tests inject a fake.
+	LookupEnv func(string) (string, bool)
 }
 
 // New returns an App writing to stdout and stderr.
 func New(stdout, stderr io.Writer, home string) *App {
-	return &App{Stdout: stdout, Stderr: stderr, Home: home, Version: mink.Version}
+	return &App{Stdout: stdout, Stderr: stderr, Home: home, Version: mink.Version, LookupEnv: os.LookupEnv}
 }
 
 // Run executes args and returns the process exit code.
@@ -151,15 +155,16 @@ func (a *App) store() (*datasource.Store, error) {
 func (a *App) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "mink",
-		Short: "Agent-first SQL CLI: one JSON object per run, SQLite in v1",
+		Short: "Agent-first SQL CLI: one JSON object per run",
 		Long: `mink runs SQL against a saved data source and prints exactly one JSON object on
 stdout. Progress, warnings and hints go to stderr, so a caller can pipe stdout
 straight into a JSON parser.
 
-v1 supports SQLite only. ` + "`datasource`" + ` manages saved data sources, ` + "`sql execute`" + ` runs statements
-in order and stops at the first failure.`,
+SQLite files and the MySQL protocol family are supported. ` + "`datasource`" + ` manages saved
+data sources, ` + "`sql execute`" + ` runs statements in order and stops at the first failure.`,
 		Example: `  mink version
   mink datasource add --name local --type sqlite --path ./app.db
+  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --password-env APP_DB_PASSWORD --database app
   mink sql execute --datasource local --command 'select 1 as id'`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
@@ -213,12 +218,6 @@ func (f *enumFlag) Set(raw string) error {
 	}
 	names := append(append([]string{}, f.allowed...), sortedKeys(f.aliases)...)
 	return fmt.Errorf("must be one of: %s", strings.Join(names, ", "))
-}
-
-// Values is the enum as documented, canonical values plus aliases.
-func (f *enumFlag) Values() string {
-	names := append(append([]string{}, f.allowed...), sortedKeys(f.aliases)...)
-	return strings.Join(names, ", ")
 }
 
 func sortedKeys(m map[string]string) []string {

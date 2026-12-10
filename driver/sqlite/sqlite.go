@@ -38,7 +38,11 @@ func init() {
 // one connection keeps ":memory:" databases alive between statements, because
 // every new connection would otherwise get its own empty database.
 func open(ctx context.Context, spec mink.Spec) (*sql.DB, error) {
-	dsn, err := DSN(spec.DSN)
+	target := spec.DSN
+	if strings.TrimSpace(target) == "" {
+		target = spec.Path
+	}
+	dsn, err := DSN(target)
 	if err != nil {
 		return nil, err
 	}
