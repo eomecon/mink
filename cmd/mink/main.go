@@ -11,6 +11,7 @@ import (
 
 	// Drivers register themselves from init. The entry point owns that
 	// dependency so internal packages never import a driver.
+	_ "github.com/eomecon/mink/driver/clickhouse"
 	_ "github.com/eomecon/mink/driver/mysql"
 	_ "github.com/eomecon/mink/driver/pg"
 	_ "github.com/eomecon/mink/driver/sqlite"

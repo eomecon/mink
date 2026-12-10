@@ -119,13 +119,36 @@ type Spec struct {
 // OpenFunc opens a database handle for a Spec.
 type OpenFunc func(ctx context.Context, spec Spec) (*sql.DB, error)
 
+// ValueShape carries driver-supplied value-shaping rules that the core applies
+// generically. A driver fills it in when its columns carry shapes the core
+// cannot infer from the Go value alone.
+//
+// A zero ValueShape keeps the historical behavior: numbers as decimal strings,
+// binary columns as Base64, and every time.Time as a UTC instant.
+type ValueShape struct {
+	// TimeHint selects how the core renders the time.Time values this driver
+	// returns.
+	TimeHint TimeHint
+	// DateTypes names declared column types that hold a calendar date with no
+	// time of day. A matching time.Time is rendered as YYYY-MM-DD even when
+	// TimeHint is TimeHintUTC. The names stay in the driver so the core never
+	// needs to know an engine's type spellings, and a database whose declared
+	// types are unreliable (SQLite) simply leaves this empty.
+	DateTypes []string
+	// NestedType reports whether a declared column type holds a structured
+	// value (an array, map or tuple). Such a value is rendered as compact JSON
+	// text and the column encoding marker becomes EncodingJSON. The predicate
+	// lives in the driver because only it knows its own type syntax.
+	NestedType func(declaredType string) bool
+}
+
 // Driver is a registered driver type.
 type Driver struct {
 	Type string
 	Open OpenFunc
-	// TimeHint selects how the core renders the time.Time values this driver
-	// returns. The zero value keeps the UTC instant rendering.
-	TimeHint TimeHint
+	// ValueShape carries the driver's value-shaping rules. Embedding it keeps
+	// Driver{TimeHint: ...} literals readable.
+	ValueShape
 }
 
 var (
@@ -149,7 +172,7 @@ func Register(d Driver) {
 	if _, ok := drivers[typ]; ok {
 		panic("mink: driver " + typ + " registered twice")
 	}
-	drivers[typ] = Driver{Type: typ, Open: d.Open, TimeHint: d.TimeHint}
+	drivers[typ] = Driver{Type: typ, Open: d.Open, ValueShape: d.ValueShape}
 }
 
 // Drivers returns the registered driver types, sorted.
@@ -246,9 +269,9 @@ type Batch struct {
 // underlying connection, which keeps :memory: databases stable across
 // statements.
 type Conn struct {
-	driver   string
-	timeHint TimeHint
-	db       *sql.DB
+	driver string
+	shape  ValueShape
+	db     *sql.DB
 
 	mu     sync.Mutex
 	closed bool
@@ -274,7 +297,7 @@ func Open(ctx context.Context, spec Spec) (*Conn, error) {
 		db.Close()
 		return nil, fmt.Errorf("mink: open %s: %w", d.Type, err)
 	}
-	return &Conn{driver: d.Type, timeHint: d.TimeHint, db: db}, nil
+	return &Conn{driver: d.Type, shape: d.ValueShape, db: db}, nil
 }
 
 // Driver reports the resolved driver type.
@@ -391,7 +414,7 @@ func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) err
 	for i, t := range types {
 		declared[i] = strings.TrimSpace(t.DatabaseTypeName())
 		cols[i] = [3]string{columnName(t.Name(), seen), declared[i], ""}
-		encodings[i] = ColumnEncoding(declared[i], nil)
+		encodings[i] = ColumnEncodingWithShape(declared[i], nil, c.shape)
 	}
 
 	values := make([]any, len(types))
@@ -418,10 +441,10 @@ func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) err
 			// row is read, but a textual value must clear that marker:
 			// PostgreSQL's bit columns are declared BIT and arrive as "101".
 			// A NULL row keeps the marker implied by the type.
-			if enc := ColumnEncoding(declared[i], v); enc != "" || v != nil {
+			if enc := ColumnEncodingWithShape(declared[i], v, c.shape); enc != "" || v != nil {
 				encodings[i] = enc
 			}
-			row[i], encodings[i] = NormalizeColumnValue(v, declared[i], c.timeHint, encodings[i])
+			row[i], encodings[i] = NormalizeColumnValueWithShape(v, declared[i], c.shape, encodings[i])
 		}
 		res.Rows = append(res.Rows, row)
 	}

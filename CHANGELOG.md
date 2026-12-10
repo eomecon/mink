@@ -29,6 +29,23 @@
   `TimeHintDeclared`，SQLite 用 `TimeHintUTC`）。SQLite 的 `TIMESTAMP`/`DATETIME`
   列不再吞掉 UTC 的 `Z`；PostgreSQL `timestamptz` 统一按 UTC 输出（`Z` 结尾），
   瞬时不丢，服务器原始偏移不可恢复。MySQL 文本时间与整数输出未变。
+- 新驱动 `driver/clickhouse`（ClickHouse/clickhouse-go v2.52.0，native 协议）：
+  `--type clickhouse`，默认端口 9000；`--property protocol=http` 改走 HTTP 接口
+  （默认 8123）。TLS 映射 `disable` → 不加密、`skip-verify` → 加密但不校验证书
+  （不安全，README 已写明）、`verify-full` → 加密并校验证书链与主机名；
+  `preferred` 没有等价语义：`datasource add` 返回 `invalid_argument`，驱动也拒绝该
+  模式，不静默降级。
+- ClickHouse 类型保真：`Int8`…`UInt64`、`Int128`/`Int256`、`UInt128`/`UInt256`
+  一律十进制字符串，`UInt64` 上限不经过 `float64`；`Decimal(P,S)` 是精确十进制
+  文本；`Float32`/`Float64` 用最短往返表示；`Date`/`Date32` → `YYYY-MM-DD`，
+  `DateTime`/`DateTime64(P)` → UTC 的 RFC3339Nano；`Nullable(T)` 保留 JSON
+  `null`；`Enum`、`UUID`、`IPv4`/`IPv6`、`FixedString` 是原文字符串。ClickHouse
+  的写语句不报告 affected rows，`count` 可能是 0。
+- 通用层新增能力（与引擎无关）：驱动可在注册时声明 `ValueShape`——日期型列名
+  （`DateTypes`）和嵌套类型谓词（`NestedType`）。嵌套类型（`Array`/`Map`/`Tuple`）
+  输出紧凑 JSON 文本，并在 `cols` 第三项标 `json`；这是对 issue #3 中“按
+  ClickHouse 文本表示”的收窄，README 写明了理由。原有 Base64 标记与其余输出契约
+  未变。
 
 ## 0.0.1 - 2026-12-11
 
