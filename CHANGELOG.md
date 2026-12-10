@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- 数据源模型扩展：`Spec` 增加 host / port / username / password_env / database /
+  tls / props，仍存 `~/.mink/datasources.json`（0600、2 空格缩进）；`version: 1` 的
+  SQLite 记录可以原样读取，写入时升级为 `version: 2`。
+- 凭证只存环境变量名（`--password-env`），密码不落盘、不进 argv；运行时变量未设置
+  返回 `missing_credential`，message 点名该变量。
+- 新驱动 `driver/mysql`（go-sql-driver/mysql v1.11.0）：`parseTime=false`、
+  `interpolateParams=false`、`charset=utf8mb4`；TLS 映射 `disable`/`skip-verify`/
+  `preferred`/`verify-full`，不支持的映射显式报错。
+- `--type` 支持 mysql、mariadb、greatsql、tidb、starrocks、doris、oceanbase，
+  默认端口写在数据源层。
+- 类型保真：`DECIMAL`/`NUMERIC`/`BIGINT UNSIGNED` 与 `DATETIME`/`TIMESTAMP`/`DATE`
+  按服务器原文输出字符串，`BLOB`/`BINARY`/`BIT` 走 Base64；声明类型为空时按值
+  嗅探列类型，不留空、不写 `unknown`。
+
 ## 0.0.1 - 2026-12-11
 
 首个发布版本。

@@ -25,7 +25,7 @@ func newStore(t *testing.T) (*datasource.Store, string) {
 // TestAddWritesPrivateIndentedFile pins storage format and permissions.
 func TestAddWritesPrivateIndentedFile(t *testing.T) {
 	store, path := newStore(t)
-	ds, err := store.Add(datasource.DataSource{Name: "local", Type: "sqlite", Path: "/tmp/app.db"})
+	ds, err := store.Add(datasource.Spec{Name: "local", Type: "sqlite", Path: "/tmp/app.db"})
 	if err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -45,12 +45,12 @@ func TestAddWritesPrivateIndentedFile(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "\n  \"version\": 1") || !strings.HasSuffix(text, "\n") {
+	if !strings.Contains(text, "\n  \"version\": 2") || !strings.HasSuffix(text, "\n") {
 		t.Errorf("file is not two-space indented JSON with a trailing newline:\n%s", text)
 	}
 	var decoded struct {
-		Version     int                     `json:"version"`
-		DataSources []datasource.DataSource `json:"datasources"`
+		Version     int               `json:"version"`
+		DataSources []datasource.Spec `json:"datasources"`
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -63,10 +63,10 @@ func TestAddWritesPrivateIndentedFile(t *testing.T) {
 // TestAddRejectsDuplicateName covers the conflict path.
 func TestAddRejectsDuplicateName(t *testing.T) {
 	store, _ := newStore(t)
-	if _, err := store.Add(datasource.DataSource{Name: "local", Type: "sqlite", Path: "/tmp/a.db"}); err != nil {
+	if _, err := store.Add(datasource.Spec{Name: "local", Type: "sqlite", Path: "/tmp/a.db"}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	_, err := store.Add(datasource.DataSource{Name: "local", Type: "sqlite", Path: "/tmp/b.db"})
+	_, err := store.Add(datasource.Spec{Name: "local", Type: "sqlite", Path: "/tmp/b.db"})
 	var exists *datasource.ExistsError
 	if !errors.As(err, &exists) {
 		t.Fatalf("err = %v, want ExistsError", err)
@@ -76,7 +76,7 @@ func TestAddRejectsDuplicateName(t *testing.T) {
 // TestFindByIDOrNameAndRemove covers lookup and deletion across reloads.
 func TestFindByIDOrNameAndRemove(t *testing.T) {
 	store, path := newStore(t)
-	added, err := store.Add(datasource.DataSource{Name: "local", Type: "sqlite", Path: "/tmp/a.db"})
+	added, err := store.Add(datasource.Spec{Name: "local", Type: "sqlite", Path: "/tmp/a.db"})
 	if err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -117,5 +117,235 @@ func TestMissingFileIsEmptyStore(t *testing.T) {
 	}
 	if len(store.List()) != 0 {
 		t.Errorf("items = %v, want empty", store.List())
+	}
+}
+
+// TestTypeCatalog keeps the alias-to-driver table and default ports honest.
+func TestTypeCatalog(t *testing.T) {
+	cases := []struct {
+		typ    string
+		driver string
+		port   int
+		kind   datasource.Kind
+	}{
+		{"mysql", "mysql", 3306, datasource.KindNetwork},
+		{"mariadb", "mysql", 3306, datasource.KindNetwork},
+		{"greatsql", "mysql", 3306, datasource.KindNetwork},
+		{"tidb", "mysql", 4000, datasource.KindNetwork},
+		{"starrocks", "mysql", 9030, datasource.KindNetwork},
+		{"doris", "mysql", 9030, datasource.KindNetwork},
+		{"oceanbase", "mysql", 2881, datasource.KindNetwork},
+		{"sqlite", "sqlite", 0, datasource.KindFile},
+		{"sqlite3", "sqlite3", 0, datasource.KindFile},
+	}
+	for _, tc := range cases {
+		typ, ok := datasource.LookupType(tc.typ)
+		if !ok {
+			t.Errorf("%s: not found", tc.typ)
+			continue
+		}
+		if typ.Driver != tc.driver || typ.DefaultPort != tc.port || typ.Kind != tc.kind {
+			t.Errorf("%s = %+v, want driver %q port %d kind %q", tc.typ, typ, tc.driver, tc.port, tc.kind)
+		}
+	}
+	if _, ok := datasource.LookupType("MYSQL"); !ok {
+		t.Error("lookup is not case-insensitive")
+	}
+	names := datasource.TypeNames()
+	if len(names) != len(cases) {
+		t.Errorf("TypeNames = %v, want %d entries", names, len(cases))
+	}
+	help := datasource.TypeHelp()
+	for _, want := range []string{"mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "sqlite (file)"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("TypeHelp = %q, missing %q", help, want)
+		}
+	}
+}
+
+// TestNetworkAddFillsDefaults pins that default ports are applied when a record
+// is stored, and that password material is never part of it.
+func TestNetworkAddFillsDefaults(t *testing.T) {
+	store, path := newStore(t)
+	ds, err := store.Add(datasource.Spec{
+		Name:        "app",
+		Type:        "tidb",
+		Host:        "db.internal",
+		Username:    "app",
+		PasswordEnv: "APP_DB_PASSWORD",
+		Database:    "app",
+	})
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if ds.Port != 4000 || ds.TLS != "disable" {
+		t.Errorf("defaults = port %d tls %q, want 4000/disable", ds.Port, ds.TLS)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if strings.Contains(string(raw), "secret") {
+		t.Errorf("file carries a password:\n%s", raw)
+	}
+
+	reloaded, err := datasource.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got, ok := reloaded.Find("app")
+	if !ok || got.Port != 4000 || got.PasswordEnv != "APP_DB_PASSWORD" {
+		t.Errorf("reloaded = %+v, ok = %v", got, ok)
+	}
+}
+
+// TestAddRejectsBadRecords covers the validation paths, all typed so the CLI
+// can report invalid_argument instead of a store failure.
+func TestAddRejectsBadRecords(t *testing.T) {
+	cases := []struct {
+		name string
+		spec datasource.Spec
+		want string
+	}{
+		{
+			name: "network without host",
+			spec: datasource.Spec{Name: "x", Type: "mysql", Database: "app"},
+			want: "requires --host",
+		},
+		{
+			name: "network with unsupported tls",
+			spec: datasource.Spec{Name: "x", Type: "mysql", Host: "h", TLS: "require"},
+			want: "tls \"require\" is not supported",
+		},
+		{
+			name: "network with path",
+			spec: datasource.Spec{Name: "x", Type: "mysql", Host: "h", Path: "/tmp/a.db"},
+			want: "network",
+		},
+		{
+			name: "file with host",
+			spec: datasource.Spec{Name: "x", Type: "sqlite", Path: "/tmp/a.db", Host: "h"},
+			want: "file based",
+		},
+		{
+			name: "file with tls",
+			spec: datasource.Spec{Name: "x", Type: "sqlite", Path: "/tmp/a.db", TLS: "verify-full"},
+			want: "file based",
+		},
+		{
+			name: "unknown type",
+			spec: datasource.Spec{Name: "x", Type: "oracle", Host: "h"},
+			want: "unknown data source type",
+		},
+		{
+			name: "bad port",
+			spec: datasource.Spec{Name: "x", Type: "mysql", Host: "h", Port: 70000},
+			want: "out of range",
+		},
+		{
+			name: "bad password env name",
+			spec: datasource.Spec{Name: "x", Type: "mysql", Host: "h", PasswordEnv: "not valid"},
+			want: "not a valid environment variable name",
+		},
+		{
+			name: "empty file path",
+			spec: datasource.Spec{Name: "x", Type: "sqlite"},
+			want: "requires a path",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _ := newStore(t)
+			_, err := store.Add(tc.spec)
+			var invalid *datasource.InvalidError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("err = %v, want InvalidError", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %q, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestOldRecordStillLoads protects existing datasources.json files: a version 1
+// record has no connection fields and must survive list, show and a rewrite.
+func TestOldRecordStillLoads(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, datasource.FileName)
+	old := `{
+  "version": 1,
+  "datasources": [
+    {
+      "id": "ds_37db451686d8",
+      "name": "demo",
+      "type": "sqlite",
+      "path": "/tmp/demo.db"
+    }
+  ]
+}
+`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatalf("write old file: %v", err)
+	}
+	store, err := datasource.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	ds, ok := store.Find("demo")
+	if !ok {
+		t.Fatal("old record not found")
+	}
+	if ds.ID != "ds_37db451686d8" || ds.Type != "sqlite" || ds.Path != "/tmp/demo.db" {
+		t.Errorf("record = %+v", ds)
+	}
+
+	// Writing the store back must keep the old entry usable.
+	if _, err := store.Add(datasource.Spec{Name: "second", Type: "sqlite", Path: "/tmp/second.db"}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	reloaded, err := datasource.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if _, ok := reloaded.Find("demo"); !ok {
+		t.Error("old record lost after save")
+	}
+}
+
+// TestPasswordResolvesFromEnvironment keeps the secret out of the record and
+// makes a missing variable a typed error.
+func TestPasswordResolvesFromEnvironment(t *testing.T) {
+	env := map[string]string{"APP_DB_PASSWORD": "s3cret", "EMPTY_PASSWORD": ""}
+	lookup := func(name string) (string, bool) {
+		v, ok := env[name]
+		return v, ok
+	}
+
+	got, err := datasource.Password(datasource.Spec{Name: "app", PasswordEnv: "APP_DB_PASSWORD"}, lookup)
+	if err != nil || got != "s3cret" {
+		t.Errorf("password = %q, %v; want s3cret", got, err)
+	}
+
+	got, err = datasource.Password(datasource.Spec{Name: "app", PasswordEnv: "EMPTY_PASSWORD"}, lookup)
+	if err != nil || got != "" {
+		t.Errorf("empty password = %q, %v; want empty and no error", got, err)
+	}
+
+	_, err = datasource.Password(datasource.Spec{Name: "app", PasswordEnv: "MISSING_PASSWORD"}, lookup)
+	var missing *datasource.CredentialError
+	if !errors.As(err, &missing) {
+		t.Fatalf("err = %v, want CredentialError", err)
+	}
+	if missing.Env != "MISSING_PASSWORD" || !strings.Contains(err.Error(), "MISSING_PASSWORD") {
+		t.Errorf("error %q does not name the environment variable", err)
+	}
+
+	_, err = datasource.Password(datasource.Spec{Name: "app"}, lookup)
+	if !errors.As(err, &missing) || missing.Env != "" {
+		t.Fatalf("err = %v, want CredentialError without env", err)
+	}
+	if !strings.Contains(err.Error(), "password-env") {
+		t.Errorf("error %q does not point at --password-env", err)
 	}
 }

@@ -14,14 +14,15 @@ import (
 // Error codes carried in the envelope. They are stable and machine readable;
 // agents branch on these, not on messages.
 const (
-	CodeUsage           = "usage"
-	CodeNotFound        = "not_found"
-	CodeConflict        = "conflict"
-	CodeInvalidArgument = "invalid_argument"
-	CodeStore           = "store_error"
-	CodeConnect         = "connect_failed"
-	CodeStatement       = "statement_failed"
-	CodeInternal        = "internal"
+	CodeUsage             = "usage"
+	CodeNotFound          = "not_found"
+	CodeConflict          = "conflict"
+	CodeInvalidArgument   = "invalid_argument"
+	CodeStore             = "store_error"
+	CodeMissingCredential = "missing_credential"
+	CodeConnect           = "connect_failed"
+	CodeStatement         = "statement_failed"
+	CodeInternal          = "internal"
 )
 
 // Error is the failure half of the envelope.
@@ -35,11 +36,21 @@ func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
 // DataSource is the JSON shape of a stored data source. The CLI maps the
 // storage record onto it so the store stays free of output concerns.
+//
+// Path stays third so a SQLite record keeps the exact three-field shape it had
+// before connection fields existed; the rest are omitted when empty.
 type DataSource struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Type string `json:"type"`
-	Path string `json:"path"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Type        string            `json:"type"`
+	Path        string            `json:"path,omitempty"`
+	Host        string            `json:"host,omitempty"`
+	Port        int               `json:"port,omitempty"`
+	Username    string            `json:"username,omitempty"`
+	PasswordEnv string            `json:"password_env,omitempty"`
+	Database    string            `json:"database,omitempty"`
+	TLS         string            `json:"tls,omitempty"`
+	Props       map[string]string `json:"props,omitempty"`
 }
 
 // Envelope is the single JSON object written to stdout.

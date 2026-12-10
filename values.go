@@ -1,12 +1,14 @@
 package mink
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // EncodingBase64 is the Cols encoding marker for binary columns.
@@ -18,18 +20,29 @@ const EncodingBase64 = "base64"
 //
 // It returns the value to store and the column encoding that must be reported
 // in Cols[2]. current is the encoding already known for the column.
+//
+// A []byte value is kept as text unless the column is already marked binary:
+// MySQL's text protocol returns DECIMAL, DATETIME and JSON columns as []byte,
+// and re-encoding those would destroy the server's exact bytes. When no
+// encoding is known yet, invalid UTF-8 or an embedded NUL marks the column
+// binary.
 func NormalizeValue(v any, current string) (any, string) {
 	switch x := v.(type) {
 	case nil:
 		return nil, current
 	case int64:
 		return strconv.FormatInt(x, 10), current
+	case uint64:
+		return strconv.FormatUint(x, 10), current
 	case float64:
 		return strconv.FormatFloat(x, 'g', -1, 64), current
 	case bool:
 		return strconv.FormatBool(x), current
 	case []byte:
-		return base64.StdEncoding.EncodeToString(x), EncodingBase64
+		if current == EncodingBase64 || !isText(x) {
+			return base64.StdEncoding.EncodeToString(x), EncodingBase64
+		}
+		return string(x), current
 	case string:
 		return x, current
 	case time.Time:
@@ -39,10 +52,67 @@ func NormalizeValue(v any, current string) (any, string) {
 	}
 }
 
-// isBinaryType reports whether a declared column type should be encoded as
-// Base64 even when the preview happens to contain no rows.
+// ColumnTypeName returns the declared type to report for a column. The driver's
+// name wins; when it is empty (expression columns), a sample value supplies a
+// label so the envelope never carries an unnamed type.
+func ColumnTypeName(declared string, sample any) string {
+	if t := strings.TrimSpace(declared); t != "" {
+		return t
+	}
+	switch x := sample.(type) {
+	case int64, uint64:
+		return "INTEGER"
+	case float64:
+		return "REAL"
+	case bool:
+		return "BOOLEAN"
+	case string:
+		return "TEXT"
+	case []byte:
+		if isText(x) {
+			return "TEXT"
+		}
+		return "BLOB"
+	case time.Time:
+		return "TIMESTAMP"
+	default:
+		return ""
+	}
+}
+
+// ColumnEncoding returns the encoding marker for a column: EncodingBase64 for
+// binary columns, empty otherwise. The declared type decides; a sample value
+// decides only when the driver declared no type.
+func ColumnEncoding(declared string, sample any) string {
+	if isBinaryType(declared) {
+		return EncodingBase64
+	}
+	if strings.TrimSpace(declared) == "" {
+		if b, ok := sample.([]byte); ok && !isText(b) {
+			return EncodingBase64
+		}
+	}
+	return ""
+}
+
+// isText reports whether raw bytes are safe to hand out as a JSON string.
+func isText(raw []byte) bool {
+	return utf8.Valid(raw) && bytes.IndexByte(raw, 0) < 0
+}
+
+// isBinaryType reports whether a declared column type is binary, so it should
+// be encoded as Base64 even when the preview contains no rows.
 func isBinaryType(declaredType string) bool {
-	return strings.Contains(strings.ToUpper(declaredType), "BLOB")
+	t := strings.ToUpper(strings.TrimSpace(declaredType))
+	if t == "" {
+		return false
+	}
+	// BLOB covers TINYBLOB/MEDIUMBLOB/LONGBLOB; BINARY covers VARBINARY.
+	if strings.Contains(t, "BLOB") || strings.Contains(t, "BINARY") {
+		return true
+	}
+	// BIT columns carry bit fields, which drivers hand back as raw bytes.
+	return t == "BIT" || strings.HasPrefix(t, "BIT(")
 }
 
 // columnName keeps duplicate column names distinguishable instead of silently

@@ -1,6 +1,7 @@
 # mink
 
-面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。v1 只支持 SQLite。
+面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件与
+MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、Doris、OceanBase）。
 
 mink 的消费者是 agent，不是人。所以 `--help` 和输出格式优先于人类手感：每次运行在
 stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，进程退出码等于
@@ -50,11 +51,42 @@ go build -o bin/mink ./cmd/mink   # 本地构建
 go install github.com/eomecon/mink/cmd/mink@latest
 ```
 
+## 支持矩阵
+
+一个驱动可以服务多种同协议数据库，`--type` 决定默认端口；默认端口属于数据源层，
+新增驱动不应把端口写死在驱动里。
+
+| `--type` | 驱动 | 默认端口 | 说明 |
+| --- | --- | --- | --- |
+| `mysql` | `mysql` | 3306 | MySQL |
+| `mariadb` | `mysql` | 3306 | MariaDB |
+| `greatsql` | `mysql` | 3306 | GreatSQL |
+| `tidb` | `mysql` | 4000 | TiDB |
+| `starrocks` | `mysql` | 9030 | StarRocks |
+| `doris` | `mysql` | 9030 | Apache Doris |
+| `oceanbase` | `mysql` | 2881 | OceanBase（MySQL 模式） |
+| `sqlite` | `sqlite` | — | 本地文件 |
+| `sqlite3` | `sqlite3` | — | `sqlite` 的别名 |
+
+凭证只通过环境变量传递：`--password-env APP_DB_PASSWORD` 存的是变量名，密码本身
+不落盘、不进 argv。运行时变量未设置会返回 `missing_credential`，message 点名该变量。
+
+TLS 由 `--tls` 选择：`disable`（默认）、`skip-verify`、`preferred`、`verify-full`。
+驱动不支持的映射会显式报错，不会静默降级成明文。
+
+本机没有 Docker 也能开发：单元测试不连真实服务器；只有设置了 `MINK_TEST_MYSQL_DSN`
+时，`driver/mysql` 的集成测试才会运行，否则 `t.Skip`。
+
 ## 示例
 
 ```sh
 # 1. 保存一个数据源（相对路径会解析成绝对路径）
 mink datasource add --name local --type sqlite --path ./app.db
+
+# 1b. 保存一个 MySQL 家族数据源；密码来自环境变量
+export APP_DB_PASSWORD='...'
+mink datasource add --name app --type mysql --host 127.0.0.1 \
+  --username app --password-env APP_DB_PASSWORD --database app --tls preferred
 
 # 2. 一次运行里按序建表、写入；出错就停，不重放
 mink sql execute --datasource local \
@@ -159,12 +191,15 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 
 - **stdout 只有一个 JSON 对象**，缩进 2 空格，末尾换行。没有日志、没有表格、没有
   进度条混在里面；这些都走 stderr。
-- **数值一律输出为字符串**：`integer`、`bigint`（含 2^63-1）、无符号整型、浮点、
-  十进制列都按字符串给，避开 JSON number 对 64 位整数与精度的损失。
+- **数值一律输出为字符串**：`integer`、`bigint`（含 2^63-1）、`BIGINT UNSIGNED`、
+  `DECIMAL`/`NUMERIC`、浮点都按字符串给，避开 JSON number 对 64 位整数与精度的损失。
+- **时间保持服务器原文**：MySQL 的 `DATETIME`/`TIMESTAMP`/`DATE` 不经过驱动的
+  `parseTime`，原样以字符串返回，不做时区换算。
 - **二进制列输出 Base64**，并把编码写进 `cols` 的第三项：`["blob_col", "BLOB", "base64"]`。
-  非二进制列第三项是空串。
-- **列是三元组** `[name, declared_type, encoding]`，`declared_type` 是驱动给出的声明
-  类型（表达式列可能是空串）。
+  `BLOB`/`BINARY`/`BIT` 都算二进制；非二进制列第三项是空串。
+- **列是三元组** `[name, declared_type, encoding]`，`declared_type` 取自驱动的
+  `DatabaseTypeName()`；驱动没给类型时（例如 SQLite 表达式列）按第一个值嗅探成
+  `INTEGER`/`REAL`/`TEXT`/`BLOB`，不会留空或写成 `unknown`。
 - **重复列名保留区分**：`select 1 as a, 2 as a, 3 as a` 得到 `a`、`a#2`、`a#3`，三列
   都在，不会互相覆盖。
 - **`count`**：无结果集的语句是受影响行数；查询是命中的总行数，即使 `rows` 被
@@ -183,6 +218,7 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 | `conflict` | 数据源重名 |
 | `invalid_argument` | 参数值非法（例如空路径） |
 | `store_error` | `datasources.json` 读写失败 |
+| `missing_credential` | 密码环境变量未配置或未设置，message 点名该变量 |
 | `connect_failed` | 打开数据源失败 |
 | `statement_failed` | SQL 语句失败 |
 | `internal` | 未归类的内部错误 |
@@ -196,27 +232,44 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 
 ## 数据源
 
-存于 `~/.mink/datasources.json`，文件权限 `0600`，JSON 缩进 2 空格：
+存于 `~/.mink/datasources.json`，文件权限 `0600`，JSON 缩进 2 空格。旧格式（只有
+`path` 的 SQLite 记录）可以直接读取，写入时升级为 `version: 2`：
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "datasources": [
     {
       "id": "ds_37db451686d8",
       "name": "demo",
       "type": "sqlite",
       "path": "/tmp/demo.db"
+    },
+    {
+      "id": "ds_36a9440836ae",
+      "name": "app",
+      "type": "tidb",
+      "host": "db.internal",
+      "port": 4000,
+      "username": "app",
+      "password_env": "APP_DB_PASSWORD",
+      "database": "app",
+      "tls": "skip-verify",
+      "props": {
+        "timeout": "5s"
+      }
     }
   ]
 }
 ```
 
-`type` 只有 `sqlite`（别名 `sqlite3`）；`path` 是文件路径或 `:memory:`。数据源可以用
+文件类型用 `path`（文件路径或 `:memory:`）；网络类型用 `host`、`port`、`username`、
+`password_env`、`database`，`port` 不填时写入该类型的默认端口，`tls` 默认 `disable`，
+`props` 是透传给驱动的额外参数（`--property key=value`，可重复）。数据源可以用
 `name` 或 `id` 引用。
 
-**已知延后项：本版不存凭证，也没有加密。** 加密会跟着第一个需要密码的驱动一起做
-（那样才有东西可加密），现在把一个明文 SQLite 路径塞进加密容器只会增加使用成本。
+**不存密码，也没有加密。** 网络类型只记录环境变量名，密码在连接时读取，只存在于
+进程环境和内存里。
 
 ## 作为库使用
 
@@ -245,12 +298,28 @@ batch, err := conn.Exec(ctx, []mink.Stmt{
 `Batch.Skipped`。语句执行失败会写在 `Result.Error` 里而不是作为 Go error 返回；
 `Exec` 的 error 只留给“根本没跑起来”的情况（没有语句、连接已关闭、context 已取消）。
 
-## v1 明确不做
+网络数据源用 `Spec` 的 `Host`、`Port`、`Username`、`Password`、`Database`、`TLS`、
+`Props` 字段；库不读环境变量，`Password` 由调用方自己取好后传进来：
 
-- 除 SQLite 之外的驱动（MySQL / PostgreSQL / DuckDB …）。
+```go
+conn, err := mink.Open(ctx, mink.Spec{
+	Driver:   "mysql",
+	Host:     "127.0.0.1",
+	Port:     3306,
+	Username: "app",
+	Password: os.Getenv("APP_DB_PASSWORD"),
+	Database: "app",
+	TLS:      mink.TLSPreferred,
+})
+```
+
+## 明确不做
+
+- PostgreSQL / ClickHouse / DuckDB 等非 MySQL 协议的驱动。驱动扩展点已经就位，
+  新增驱动的步骤见 [AGENTS.md](AGENTS.md) 的 checklist。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
-- 凭证存储与加密、连接池调参、SSH 隧道。
+- 密码落盘与静态加密、连接池调参、SSH 隧道。
 - 多语句拼接、语句自动重试、按需下载 worker / 校验发布清单。
 - 交互模式：非 TTY 时不读 stdin、不弹提示，永远不阻塞等输入。
 
@@ -260,6 +329,13 @@ batch, err := conn.Exec(ctx, []mink.Stmt{
 go build ./...
 go vet ./...
 go test ./...
+```
+
+单元测试只用 `:memory:` SQLite 和临时文件，不连真实服务器，所以本机没有 Docker 也能
+全绿。MySQL 驱动另有 gated 集成测试，只有设置了 DSN 才跑：
+
+```sh
+MINK_TEST_MYSQL_DSN='app:secret@tcp(127.0.0.1:3306)/app?tls=skip-verify' go test ./driver/mysql -count=1
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。
