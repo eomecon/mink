@@ -24,8 +24,10 @@ import (
 	"sync"
 )
 
-// Version is the released library and CLI version.
-const Version = "0.1.0"
+// Version is the released library and CLI version. A release tag must match
+// it: the release workflow refuses to build when "v"+Version differs from the
+// pushed tag.
+const Version = "0.0.1"
 
 // SchemaVersion is the version of the result envelope this package produces.
 const SchemaVersion = 1
