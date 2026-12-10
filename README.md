@@ -432,7 +432,7 @@ mink credential import-env app [--name prod-app]
 它的数据源；`--force` 删除后数据源会返回 `missing_credential`，直到重新指定凭据。
 `rename` 会同时改写数据源里指向旧名字的引用。`import-env` 从数据源的 `password_env`
 读一次写进新凭据、把数据源切到该凭据，`password_env` 变量名保留不动。
-`list`/`show` 永远输出 JSON，也接受 `--json`，方便脚本无脑传这个 flag。
+所有命令都接受 `--json`；它只是兼容 flag，输出本来就是 JSON。
 
 ### 威胁模型边界
 

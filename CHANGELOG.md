@@ -19,6 +19,8 @@
   `list/show` 只输出元数据，绝不含明文或密文。新增错误码只有 `credential_locked` 与
   `credential_in_use`（`remove` 在被引用时拒绝并列出数据源，`--force` 才删）。
   `import-env` 把数据源从 `password_env` 切到凭据，变量名保留。
+- 所有命令通过 root persistent flag 接受 `--json`（无效但被接受，JSON 本来就是唯一
+  输出格式），避免 agent 在一处学会后在另一处撞 `unknown flag`。
 - 新增直接依赖 `golang.org/x/term` v0.49.0（隐藏输入），仍是 Go 1.27.0。
 - README 增加「凭据」一节（存储、加密、主密钥、复用优先级、威胁模型边界），并写明
   这一版不做系统钥匙串与 TUI 向导。

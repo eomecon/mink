@@ -212,6 +212,10 @@ failure.`,
 	// A plain bool help flag keeps the usage line readable; cobra's built-in one
 	// renders as --help[=true|false], which reads like an optional argument.
 	root.PersistentFlags().BoolP("help", "h", false, "show help for mink or one of its commands")
+	// JSON is the only output format, so --json is accepted everywhere as a
+	// no-op: an agent that learned the flag on one command must not hit an
+	// unknown-flag error on the next.
+	root.PersistentFlags().Bool("json", false, "emit JSON (always on; accepted for compatibility)")
 	root.SetOut(a.Stdout)
 	root.SetErr(a.Stderr)
 	root.CompletionOptions.DisableDefaultCmd = true
