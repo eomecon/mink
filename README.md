@@ -79,8 +79,9 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `sqlite` | `sqlite` | — | 本地文件 |
 | `sqlite3` | `sqlite3` | — | `sqlite` 的别名 |
 
-凭证只通过环境变量传递：`--password-env APP_DB_PASSWORD` 存的是变量名，密码本身
-不落盘、不进 argv。运行时变量未设置会返回 `missing_credential`，message 点名该变量。
+凭证有两种来源：`--credential prod-app` 指向 `~/.mink/credentials.json` 里加密保存的
+凭据，或 `--password-env APP_DB_PASSWORD` 只存变量名、连接时读环境变量。密码本身
+不落盘为明文、不进 argv。解析优先级见下文「凭据」。
 
 TLS 由 `--tls` 选择：`disable`（默认）、`skip-verify`、`preferred`、`verify-full`。
 驱动不支持的映射会显式报错，不会静默降级成明文。
@@ -114,6 +115,14 @@ mink datasource add --name local --type sqlite --path ./app.db
 export APP_DB_PASSWORD='...'
 mink datasource add --name app --type mysql --host 127.0.0.1 \
   --username app --password-env APP_DB_PASSWORD --database app --tls preferred
+
+# 1b2. 或者先把密码存成加密凭据，再让数据源引用它（不依赖每次 export）
+printf '%s\n' "$PASSWORD" | mink credential add --name prod-app --username app --password-stdin --default
+mink datasource add --name app2 --type mysql --host 127.0.0.1 \
+  --username app --credential prod-app --database app
+
+# 1b3. 已有 password_env 的数据源可以一次性迁移到凭据，变量名保留
+mink credential import-env app
 
 # 1c. 保存一个 PostgreSQL 家族数据源；YugabyteDB 用 --type yugabyte（默认 5433）
 export PG_PASSWORD='...'
@@ -290,7 +299,9 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 | `conflict` | 数据源重名 |
 | `invalid_argument` | 参数值非法（例如空路径） |
 | `store_error` | `datasources.json` 读写失败 |
-| `missing_credential` | 密码环境变量未配置或未设置，message 点名该变量 |
+| `missing_credential` | 没有可用密码：未指定凭据且无默认凭据，或指定的环境变量未设置，或数据源指向的凭据不存在 |
+| `credential_locked` | 主密钥缺失或不匹配、密文被改动，凭据无法解密；不会 panic、不会当空密码、不会删除凭据 |
+| `credential_in_use` | 凭据仍被数据源引用，`credential remove` 拒绝；message 列出引用者 |
 | `connect_failed` | 打开数据源失败 |
 | `statement_failed` | SQL 语句失败 |
 | `internal` | 未归类的内部错误 |
@@ -304,12 +315,13 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 
 ## 数据源
 
-存于 `~/.mink/datasources.json`，文件权限 `0600`，JSON 缩进 2 空格。旧格式（只有
-`path` 的 SQLite 记录）可以直接读取，写入时升级为 `version: 2`：
+存于 `~/.mink/datasources.json`，文件权限 `0600`，JSON 缩进 2 空格。`version: 1`
+（只有 `path` 的 SQLite 记录）与 `version: 2`（连接字段）可以直接读取，写入时升级为
+`version: 3`（新增 `credential`）：
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "datasources": [
     {
       "id": "ds_37db451686d8",
@@ -325,6 +337,7 @@ mink sql execute --datasource local --command 'select name, value from metrics'
       "port": 4000,
       "username": "app",
       "password_env": "APP_DB_PASSWORD",
+      "credential": "prod-app",
       "database": "app",
       "tls": "skip-verify",
       "props": {
@@ -336,12 +349,99 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 ```
 
 文件类型用 `path`（文件路径或 `:memory:`）；网络类型用 `host`、`port`、`username`、
-`password_env`、`database`，`port` 不填时写入该类型的默认端口，`tls` 默认 `disable`，
-`props` 是透传给驱动的额外参数（`--property key=value`，可重复）。数据源可以用
-`name` 或 `id` 引用。
+`password_env`、`credential`、`database`，`port` 不填时写入该类型的默认端口，`tls`
+默认 `disable`，`props` 是透传给驱动的额外参数（`--property key=value`，可重复）。
+数据源可以用 `name` 或 `id` 引用。
 
-**不存密码，也没有加密。** 网络类型只记录环境变量名，密码在连接时读取，只存在于
-进程环境和内存里。
+**数据源自己不存密码。** `password_env` 只是变量名，`credential` 只是凭据名或 id；
+密码要么在连接时从环境变量读，要么从加密凭据库解密，见下一节。
+
+## 凭据
+
+凭据是独立于数据源的对象：一个唯一名字、可选 `username`、一条 AES-256-GCM 加密的
+密码。存于 `~/.mink/credentials.json`（`0600`，目录 `0700`，JSON 缩进 2 空格）：
+
+```json
+{
+  "version": 1,
+  "credentials": [
+    {
+      "id": "cr_37db451686d8",
+      "name": "prod-app",
+      "username": "app",
+      "secret": {
+        "key_id": "k1",
+        "nonce": "<b64>",
+        "ciphertext": "<b64>"
+      },
+      "default": true,
+      "created_at": "2026-12-11T05:00:00Z",
+      "updated_at": "2026-12-11T05:00:00Z"
+    }
+  ]
+}
+```
+
+`secret` 里只有 `key_id`、`nonce`、`ciphertext`，没有明文字段。代码里 `Secret` 字段
+带 `json:"-"`，`credential list/show` 的输出结构根本没有这个字段，明文和密文都不会
+出现在 stdout。
+
+### 加密与主密钥
+
+- 只用标准库 `crypto/aes` + `crypto/cipher` 的 AES-256-GCM。AAD 绑 `id + key_id`：
+  把 A 的密文塞进 B，校验会失败，而不是解出 A 的密码。
+- 主密钥 `~/.mink/key`：32 字节随机，`0600`，第一次写入密码时生成。
+- `MINK_MASTER_KEY`（base64 的 32 字节）优先于 key 文件，适合 CI 与无头环境；设置
+  后不会写 key 文件。
+- 密钥缺失或不匹配、密文被改动一个字节、AAD 错位，一律 `code=credential_locked`、
+  退出码 1：不 panic、不当空密码、不删 `credentials.json`。message 提示
+  「`~/.mink/key` 要和 `credentials.json` 一起备份」——丢了 key 就解不回来。
+
+### 解析优先级
+
+连接数据源时按顺序取第一个命中的来源：
+
+1. `--credential <name|id>`（命令行，`sql execute` / `datasource test`）
+2. 数据源自身的 `credential`
+3. 数据源的 `password_env` 环境变量（配置了但未设置会点名该变量，不回落到默认凭据）
+4. 默认凭据（`default: true`，全库最多一条；设第二个默认会自动取消前一个）
+5. 都没有 → `code=missing_credential`，message 说明「没有指定凭据且没有默认凭据」并
+   给出下一步命令
+
+`username` 冲突时数据源优先：数据源的 `username` 非空就用它，否则用凭据里的。
+
+### 命令
+
+```sh
+printf '%s\n' "$PASSWORD" | mink credential add --name prod-app --username app --password-stdin --default
+mink credential list
+mink credential show prod-app
+mink credential set-default prod-app
+mink credential rename prod-app prod-app-2026
+mink credential remove prod-app            # 仍被引用时拒绝并列出数据源；--force 才删
+mink credential test prod-app [--datasource app]
+mink credential import-env app [--name prod-app]
+```
+
+没有 `--password`：密码只从 stdin 或隐藏提示进，不进 argv 和 shell history。`--password-stdin`
+读一行（脚本用）；TTY 下不给它时用 `golang.org/x/term` 隐藏输入，非 TTY 直接报
+`usage` 错误而不是阻塞等输入。
+
+`credential test` 解密一次，证明主密钥对得上；带 `--datasource` 时用这条凭据走正常
+解析路径并执行 `select 1`。`remove` 在仍被引用时返回 `credential_in_use` 并列出引用
+它的数据源；`--force` 删除后数据源会返回 `missing_credential`，直到重新指定凭据。
+`rename` 会同时改写数据源里指向旧名字的引用。`import-env` 从数据源的 `password_env`
+读一次写进新凭据、把数据源切到该凭据，`password_env` 变量名保留不动。
+`list`/`show` 永远输出 JSON，也接受 `--json`，方便脚本无脑传这个 flag。
+
+### 威胁模型边界
+
+文件型主密钥防的是：备份/同步目录泄漏、误把 `~/.mink` 发出去、在磁盘上直接抓明文。
+防不住：同一 OS 用户下的恶意进程（它能读 key、密文和进程环境变量）、拿到整机或整份
+home 目录备份的人、以及有 root 的对手。
+
+这一版**不接系统钥匙串**（macOS Keychain、libsecret、wincred 都不做），也没有
+**TUI 交互向导**；凭据能力只有 CLI。
 
 ## 作为库使用
 
@@ -392,9 +492,11 @@ conn, err := mink.Open(ctx, mink.Spec{
   [AGENTS.md](AGENTS.md) 的 checklist。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
-- 密码落盘与静态加密、连接池调参、SSH 隧道。
+- 系统钥匙串（macOS Keychain、libsecret、wincred）、TUI 交互向导、密钥轮换自动化。
+- 密码出现在 argv 或 shell history、密码落盘为明文；连接池调参、SSH 隧道。
 - 多语句拼接、语句自动重试、按需下载 worker / 校验发布清单。
-- 交互模式：非 TTY 时不读 stdin、不弹提示，永远不阻塞等输入。
+- 交互模式：除 `credential add --password-stdin` 这一显式读 stdin 的路径外，非 TTY
+  不读 stdin、不弹隐藏提示，永远不阻塞等输入。
 
 ## 开发
 

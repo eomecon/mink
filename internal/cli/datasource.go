@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/eomecon/mink"
+	"github.com/eomecon/mink/internal/credential"
 	"github.com/eomecon/mink/internal/datasource"
 	"github.com/eomecon/mink/internal/output"
 
@@ -18,7 +19,7 @@ import (
 // One-line usages, reused by error messages so a missing flag still tells the
 // caller exactly what to type.
 const (
-	usageDatasourceAdd    = `mink datasource add --name <name> --type <type> --path <file|:memory:>` + "\n" + `  mink datasource add --name <name> --type <type> --host <host> [--port <n>] [--username <user>] [--password-env <ENV>] [--database <db>] [--tls <mode>] [--property <key=value> ...]`
+	usageDatasourceAdd    = `mink datasource add --name <name> --type <type> --path <file|:memory:>` + "\n" + `  mink datasource add --name <name> --type <type> --host <host> [--port <n>] [--username <user>] [--credential <name|id> | --password-env <ENV>] [--database <db>] [--tls <mode>] [--property <key=value> ...]`
 	usageDatasourceList   = `mink datasource list`
 	usageDatasourceRef    = `mink datasource %s <name|uuid>`
 	usageDatasourceTarget = `mink datasource add|list|show|remove|test`
@@ -35,6 +36,7 @@ func toOutput(ds datasource.Spec) output.DataSource {
 		Port:        ds.Port,
 		Username:    ds.Username,
 		PasswordEnv: ds.PasswordEnv,
+		Credential:  ds.Credential,
 		Database:    ds.Database,
 		TLS:         ds.TLS,
 		Props:       ds.Props,
@@ -50,8 +52,10 @@ func (a *App) lookupEnv(name string) (string, bool) {
 }
 
 // openSpec maps a stored record onto a library Spec. The password is resolved
-// here, from the environment, and never stored or echoed.
-func (a *App) openSpec(ds datasource.Spec) (mink.Spec, error) {
+// by the credential layer from the explicit reference, the data source's
+// credential, its password environment variable or the default credential — in
+// that order — and never stored or echoed.
+func (a *App) openSpec(ds datasource.Spec, credentialRef string) (mink.Spec, error) {
 	typ, ok := datasource.LookupType(ds.Type)
 	if !ok {
 		return mink.Spec{}, &datasource.InvalidError{Msg: fmt.Sprintf("unknown data source type %q", ds.Type)}
@@ -68,11 +72,24 @@ func (a *App) openSpec(ds datasource.Spec) (mink.Spec, error) {
 		Props:    ds.Props,
 	}
 	if typ.Kind == datasource.KindNetwork {
-		password, err := datasource.Password(ds, a.lookupEnv)
+		store, err := a.credentialStore()
 		if err != nil {
 			return mink.Spec{}, err
 		}
-		spec.Password = password
+		resolved, err := store.Resolve(credential.Request{
+			CredentialRef:        credentialRef,
+			DataSourceCredential: ds.Credential,
+			PasswordEnv:          ds.PasswordEnv,
+			Username:             ds.Username,
+			DataSource:           ds.Name,
+		}, a.lookupEnv)
+		if err != nil {
+			return mink.Spec{}, err
+		}
+		spec.Password = resolved.Password
+		if spec.Username == "" {
+			spec.Username = resolved.Username
+		}
 	}
 	return spec, nil
 }
@@ -80,6 +97,22 @@ func (a *App) openSpec(ds datasource.Spec) (mink.Spec, error) {
 // failOpen reports a failure that happened before or while opening a data
 // source, with the code that matches its cause.
 func (a *App) failOpen(ds datasource.Spec, err error) error {
+	var locked *credential.LockedError
+	if errors.As(err, &locked) {
+		return a.fail(output.CodeCredentialLocked, locked.Error())
+	}
+	var credMissing *credential.MissingError
+	if errors.As(err, &credMissing) {
+		return a.fail(output.CodeMissingCredential, credMissing.Error())
+	}
+	var credNotFound *credential.NotFoundError
+	if errors.As(err, &credNotFound) {
+		return a.fail(output.CodeNotFound, credNotFound.Error())
+	}
+	var storeErr *credential.StoreError
+	if errors.As(err, &storeErr) {
+		return a.fail(output.CodeStore, storeErr.Error())
+	}
 	var missing *datasource.CredentialError
 	if errors.As(err, &missing) {
 		return a.fail(output.CodeMissingCredential, missing.Error())
@@ -97,9 +130,11 @@ func (a *App) datasourceCmd() *cobra.Command {
 		Short: "Add, list, show, remove and test saved data sources",
 		Long: `Data sources live in ~/.mink/datasources.json (mode 0600).
 
-A data source is referenced by name or by its id. Credentials are never stored:
-a record keeps the name of the environment variable that holds the password,
-and the value is read at connect time.`,
+A data source is referenced by name or by its id. It never stores a password:
+either --credential names a saved credential (see "mink credential --help"), or
+--password-env names the environment variable that holds the password. The
+value is read at connect time.`,
+
 		Example: `  mink datasource list
   mink datasource show local
   mink datasource test local`,
@@ -120,15 +155,16 @@ and the value is read at connect time.`,
 
 func (a *App) datasourceAddCmd() *cobra.Command {
 	var (
-		name        string
-		path        string
-		host        string
-		username    string
-		passwordEnv string
-		database    string
-		tlsMode     string
-		port        int
-		props       []string
+		name          string
+		path          string
+		host          string
+		username      string
+		passwordEnv   string
+		credentialRef string
+		database      string
+		tlsMode       string
+		port          int
+		props         []string
 	)
 	typ := newEnumFlag("type", "sqlite", datasource.TypeNames(), nil)
 	cmd := &cobra.Command{
@@ -139,14 +175,16 @@ func (a *App) datasourceAddCmd() *cobra.Command {
 File types (sqlite, sqlite3) need --path; relative paths are resolved to
 absolute ones so later runs from another directory still reach the same file.
 Network types (the MySQL and PostgreSQL protocol families, and ClickHouse) need
---host and take --port, --username, --password-env, --database, --tls and
---property.
+--host and take --port, --username, --credential, --password-env, --database,
+--tls and --property.
 
-The password itself is never accepted on the command line: --password-env names
-an environment variable, and the value is read only when connecting.`,
+The password itself is never accepted on the command line: --credential names a
+saved credential, and --password-env names an environment variable. Both are
+read only when connecting.`,
 		Example: `  mink datasource add --name local --type sqlite --path ./app.db
   mink datasource add --name scratch --path :memory:
-  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --password-env APP_DB_PASSWORD --database app
+  mink credential add --name prod-app --username app --password-stdin --default
+  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --credential prod-app --database app
   mink datasource add --name tidb --type tidb --host tidb.internal --password-env TIDB_PASSWORD --tls skip-verify
   mink datasource add --name pg --type postgres --host pg.internal --username app --password-env PG_PASSWORD --database app --tls verify-full`,
 		Args: cobra.NoArgs,
@@ -161,6 +199,7 @@ an environment variable, and the value is read only when connecting.`,
 				Port:        port,
 				Username:    username,
 				PasswordEnv: passwordEnv,
+				Credential:  credentialRef,
 				Database:    database,
 				TLS:         tlsMode,
 			}
@@ -176,6 +215,18 @@ an environment variable, and the value is read only when connecting.`,
 				return err
 			}
 			spec.Props = parsed
+
+			// Fail on a typo here instead of at connect time; the check reads
+			// metadata only, so a locked store still stores the reference.
+			if ref := strings.TrimSpace(credentialRef); ref != "" {
+				creds, err := a.credentialStore()
+				if err != nil {
+					return a.failCredential(err)
+				}
+				if _, ok := creds.Find(ref); !ok {
+					return a.fail(output.CodeNotFound, fmt.Sprintf("credential %q not found: create it with \"mink credential add --name <name> --password-stdin\"", ref))
+				}
+			}
 
 			store, err := a.store()
 			if err != nil {
@@ -203,6 +254,7 @@ an environment variable, and the value is read only when connecting.`,
 	cmd.Flags().StringVar(&host, "host", "", "server host (network types, required)")
 	cmd.Flags().IntVar(&port, "port", 0, "server port (default: the type's default port)")
 	cmd.Flags().StringVar(&username, "username", "", "user name (network types)")
+	cmd.Flags().StringVar(&credentialRef, "credential", "", "saved credential name or id; the password itself is never stored")
 	cmd.Flags().StringVar(&passwordEnv, "password-env", "", "environment variable that holds the password; the password itself is never stored")
 	cmd.Flags().StringVar(&database, "database", "", "database (schema) name (network types)")
 	cmd.Flags().StringVar(&tlsMode, "tls", "", "TLS mode, one of: "+strings.Join(mink.TLSModes(), ", ")+" (default "+mink.DefaultTLS+")")
@@ -306,13 +358,17 @@ func (a *App) datasourceRemoveCmd() *cobra.Command {
 
 func (a *App) datasourceTestCmd() *cobra.Command {
 	const use = "test"
-	return &cobra.Command{
+	var credentialRef string
+	cmd := &cobra.Command{
 		Use:   use + " <name|uuid>",
 		Short: "Open a data source and run one statement",
 		Long: `Open the data source, run "select 1", and report whether it answered. A failure
-is a normal envelope with success=false and code connect_failed.`,
+is a normal envelope with success=false and code connect_failed.
+
+--credential overrides the data source's own credential for this run only.`,
 		Example: `  mink datasource test local
-  mink datasource test scratch`,
+  mink datasource test scratch
+  mink datasource test app --credential prod-app`,
 		Args: func(_ *cobra.Command, args []string) error {
 			return requireOneRef(use, args)
 		},
@@ -325,7 +381,7 @@ is a normal envelope with success=false and code connect_failed.`,
 			if !ok {
 				return a.fail(output.CodeNotFound, fmt.Sprintf("datasource %q not found", args[0]))
 			}
-			spec, err := a.openSpec(ds)
+			spec, err := a.openSpec(ds, credentialRef)
 			if err != nil {
 				return a.failOpen(ds, err)
 			}
@@ -350,6 +406,8 @@ is a normal envelope with success=false and code connect_failed.`,
 			}))
 		},
 	}
+	cmd.Flags().StringVar(&credentialRef, "credential", "", "saved credential name or id for this run only")
+	return cmd
 }
 
 // requireOneRef validates a single <name|uuid> argument.

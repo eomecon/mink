@@ -20,6 +20,8 @@ const (
 	CodeInvalidArgument   = "invalid_argument"
 	CodeStore             = "store_error"
 	CodeMissingCredential = "missing_credential"
+	CodeCredentialLocked  = "credential_locked"
+	CodeCredentialInUse   = "credential_in_use"
 	CodeConnect           = "connect_failed"
 	CodeStatement         = "statement_failed"
 	CodeInternal          = "internal"
@@ -48,9 +50,24 @@ type DataSource struct {
 	Port        int               `json:"port,omitempty"`
 	Username    string            `json:"username,omitempty"`
 	PasswordEnv string            `json:"password_env,omitempty"`
+	Credential  string            `json:"credential,omitempty"`
 	Database    string            `json:"database,omitempty"`
 	TLS         string            `json:"tls,omitempty"`
 	Props       map[string]string `json:"props,omitempty"`
+}
+
+// Credential is the JSON shape of a stored credential. It carries metadata
+// only: there is no field for the secret and no field for its ciphertext, so a
+// list or show run cannot echo either.
+type Credential struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Username  string `json:"username,omitempty"`
+	Default   bool   `json:"default"`
+	KeyID     string `json:"key_id,omitempty"`
+	HasSecret bool   `json:"has_secret"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // Envelope is the single JSON object written to stdout.

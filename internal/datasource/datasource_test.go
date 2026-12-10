@@ -45,7 +45,7 @@ func TestAddWritesPrivateIndentedFile(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "\n  \"version\": 2") || !strings.HasSuffix(text, "\n") {
+	if !strings.Contains(text, "\n  \"version\": 3") || !strings.HasSuffix(text, "\n") {
 		t.Errorf("file is not two-space indented JSON with a trailing newline:\n%s", text)
 	}
 	var decoded struct {
@@ -362,5 +362,121 @@ func TestPasswordResolvesFromEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "password-env") {
 		t.Errorf("error %q does not point at --password-env", err)
+	}
+}
+
+// TestVersion2RecordStillLoads keeps pre-credential files working: a version 2
+// record resolves its password through password_env and gains no credential
+// reference.
+func TestVersion2RecordStillLoads(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, datasource.FileName)
+	old := `{
+  "version": 2,
+  "datasources": [
+    {
+      "id": "ds_36a9440836ae",
+      "name": "app",
+      "type": "tidb",
+      "host": "db.internal",
+      "port": 4000,
+      "username": "app",
+      "password_env": "APP_DB_PASSWORD",
+      "database": "app",
+      "tls": "skip-verify"
+    }
+  ]
+}
+`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatalf("write old file: %v", err)
+	}
+	store, err := datasource.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	ds, ok := store.Find("app")
+	if !ok {
+		t.Fatal("version 2 record not found")
+	}
+	if ds.Credential != "" || ds.PasswordEnv != "APP_DB_PASSWORD" || ds.Port != 4000 {
+		t.Errorf("record = %+v", ds)
+	}
+	lookup := func(name string) (string, bool) { return "s3cret", name == "APP_DB_PASSWORD" }
+	password, err := datasource.Password(ds, lookup)
+	if err != nil || password != "s3cret" {
+		t.Errorf("password = %q, %v; want s3cret", password, err)
+	}
+
+	// Rewriting keeps the old entry and bumps the file to version 3.
+	if _, err := store.Add(datasource.Spec{Name: "second", Type: "sqlite", Path: "/tmp/second.db"}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.Contains(string(raw), "\"version\": 3") {
+		t.Errorf("file was not upgraded to version 3:\n%s", raw)
+	}
+	reloaded, err := datasource.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if _, ok := reloaded.Find("app"); !ok {
+		t.Error("version 2 record lost after save")
+	}
+}
+
+// TestUpdateSwitchesCredentialReference covers the write path behind
+// credential import-env.
+func TestUpdateSwitchesCredentialReference(t *testing.T) {
+	store, path := newStore(t)
+	ds, err := store.Add(datasource.Spec{
+		Name:        "app",
+		Type:        "mysql",
+		Host:        "127.0.0.1",
+		Username:    "app",
+		PasswordEnv: "APP_DB_PASSWORD",
+	})
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	ds.Credential = "prod-app"
+	updated, err := store.Update(ds)
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.Credential != "prod-app" || updated.PasswordEnv != "APP_DB_PASSWORD" {
+		t.Errorf("updated = %+v", updated)
+	}
+	reloaded, err := datasource.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got, ok := reloaded.Find("app")
+	if !ok || got.ID != ds.ID || got.Credential != "prod-app" {
+		t.Errorf("reloaded = %+v, ok = %v", got, ok)
+	}
+
+	// Updating an id that is gone is a typed not-found.
+	ds.ID = "ds_000000000000"
+	_, err = store.Update(ds)
+	var missing *datasource.NotFoundError
+	if !errors.As(err, &missing) {
+		t.Errorf("err = %v, want NotFoundError", err)
+	}
+}
+
+// TestFileTypeRejectsCredential keeps credentials out of file data sources.
+func TestFileTypeRejectsCredential(t *testing.T) {
+	store, _ := newStore(t)
+	_, err := store.Add(datasource.Spec{Name: "x", Type: "sqlite", Path: "/tmp/a.db", Credential: "prod-app"})
+	var invalid *datasource.InvalidError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want InvalidError", err)
+	}
+	if !strings.Contains(err.Error(), "credential") {
+		t.Errorf("err = %q, want it to name the credential field", err)
 	}
 }

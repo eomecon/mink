@@ -2,9 +2,30 @@
 
 ## Unreleased
 
+- 凭据（credential）：新增 `internal/credential` 与 `~/.mink/credentials.json`
+  （0600、目录 0700、2 空格缩进）。每条凭据有唯一名字、可选 username 和一条
+  AES-256-GCM 密文（`key_id`/`nonce`/`ciphertext`，无明文字段）；AAD 绑
+  `id + key_id`，密文搬到另一条凭据会校验失败。
+- 主密钥 `~/.mink/key`：32 字节随机、0600，第一次写入密码时生成；
+  `MINK_MASTER_KEY`（base64 的 32 字节）优先于文件。密钥缺失/不匹配/密文被改动统一
+  返回 `credential_locked`，不 panic、不当空密码、不删凭据文件，message 提示
+  `~/.mink/key` 与 `credentials.json` 一起备份。默认凭据全库最多一条。
+- 数据源 `Spec` 增加 `credential`，`datasources.json` 升到 `version: 3`；`version: 1`
+  与 `version: 2` 记录仍能读，v2 继续走 `password_env`。
+- 密码解析优先级：`--credential` > 数据源 `credential` > `password_env` > 默认凭据 >
+  `missing_credential`；数据源 username 非空时优先于凭据 username。
+- CLI：`credential add|list|show|set-default|rename|remove|test|import-env`；没有
+  `--password`，`--password-stdin` 读一行，TTY 下用 `golang.org/x/term` 隐藏输入；
+  `list/show` 只输出元数据，绝不含明文或密文。新增错误码只有 `credential_locked` 与
+  `credential_in_use`（`remove` 在被引用时拒绝并列出数据源，`--force` 才删）。
+  `import-env` 把数据源从 `password_env` 切到凭据，变量名保留。
+- 新增直接依赖 `golang.org/x/term` v0.49.0（隐藏输入），仍是 Go 1.27.0。
+- README 增加「凭据」一节（存储、加密、主密钥、复用优先级、威胁模型边界），并写明
+  这一版不做系统钥匙串与 TUI 向导。
 - 数据源模型扩展：`Spec` 增加 host / port / username / password_env / database /
   tls / props，仍存 `~/.mink/datasources.json`（0600、2 空格缩进）；`version: 1` 的
-  SQLite 记录可以原样读取，写入时升级为 `version: 2`。
+  SQLite 记录可以原样读取，写入时升级（连接字段为 `version: 2`，凭据字段出现后为
+  `version: 3`）。
 - 凭证只存环境变量名（`--password-env`），密码不落盘、不进 argv；运行时变量未设置
   返回 `missing_credential`，message 点名该变量。
 - 新驱动 `driver/mysql`（go-sql-driver/mysql v1.11.0）：`parseTime=false`、
