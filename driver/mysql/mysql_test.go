@@ -186,3 +186,33 @@ func TestDSNEmptyUserAllowsServerAuth(t *testing.T) {
 		t.Errorf("empty user: %v", err)
 	}
 }
+
+// TestTunnelKeepsRealServerName proves a tunnel changes the dialed address but
+// not the certificate name: 127.0.0.1 must never become the TLS ServerName.
+func TestTunnelKeepsRealServerName(t *testing.T) {
+	spec := base()
+	spec.TLS = mink.TLSVerifyFull
+	spec.DialAddr = "127.0.0.1:41234"
+	spec.TLSName = spec.Host
+
+	tlsConfig := mysql.TLSConfig(spec.TLS, spec.ServerName())
+	if tlsConfig == nil {
+		t.Fatal("TLSConfig is nil for verify-full")
+	}
+	if tlsConfig.ServerName != "db.internal" {
+		t.Errorf("ServerName = %q, want db.internal", tlsConfig.ServerName)
+	}
+	if tlsConfig.ServerName == "127.0.0.1" {
+		t.Error("ServerName is the tunnel listener; verify-full would check the wrong name")
+	}
+	if tlsConfig.InsecureSkipVerify {
+		t.Error("verify-full must verify the certificate")
+	}
+	t.Logf("mysql TLS ServerName = %q (dial %s)", tlsConfig.ServerName, spec.ConnectAddr())
+	if spec.ConnectAddr() != "127.0.0.1:41234" {
+		t.Errorf("ConnectAddr = %q, want the tunnel listener", spec.ConnectAddr())
+	}
+	if _, err := mysql.Connector(spec); err != nil {
+		t.Fatalf("Connector: %v", err)
+	}
+}

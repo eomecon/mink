@@ -23,6 +23,7 @@ const (
 	CodeCredentialLocked  = "credential_locked"
 	CodeCredentialInUse   = "credential_in_use"
 	CodeConnect           = "connect_failed"
+	CodeSSHTunnel         = mink.CodeSSHTunnelFailed
 	CodeStatement         = "statement_failed"
 	CodeInternal          = "internal"
 )
@@ -54,6 +55,22 @@ type DataSource struct {
 	Database    string            `json:"database,omitempty"`
 	TLS         string            `json:"tls,omitempty"`
 	Props       map[string]string `json:"props,omitempty"`
+	SSH         *DataSourceSSH    `json:"ssh,omitempty"`
+}
+
+// DataSourceSSH is the JSON shape of a stored tunnel configuration. It mirrors
+// the record field by field and carries only the passphrase variable *name*:
+// there is no field for the secret.
+type DataSourceSSH struct {
+	Alias         string `json:"alias,omitempty"`
+	Host          string `json:"host,omitempty"`
+	Port          int    `json:"port,omitempty"`
+	User          string `json:"user,omitempty"`
+	IdentityFile  string `json:"identity_file,omitempty"`
+	PassphraseEnv string `json:"passphrase_env,omitempty"`
+	Auth          string `json:"auth,omitempty"`
+	HostKeyCheck  string `json:"host_key_check,omitempty"`
+	ProxyJump     string `json:"proxy_jump,omitempty"`
 }
 
 // Credential is the JSON shape of a stored credential. It carries metadata

@@ -89,9 +89,10 @@ Exit code is 0 when success is true and 1 otherwise.`,
 			}
 
 			ctx := a.ctx()
+			a.warnTunnel(ds)
 			conn, err := mink.Open(ctx, spec)
 			if err != nil {
-				return a.fail(output.CodeConnect, fmt.Sprintf("datasource %q: %v", ds.Name, err))
+				return a.failConnect(ds, err)
 			}
 			defer conn.Close()
 

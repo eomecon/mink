@@ -119,6 +119,16 @@ func Config(spec mink.Spec) (*pgx.ConnConfig, error) {
 	cfg.Password = spec.Password
 	cfg.Database = strings.TrimSpace(spec.Database)
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	if dialAddr := strings.TrimSpace(spec.DialAddr); dialAddr != "" {
+		// The tunnel listener is local, but Host stays the real endpoint so
+		// verify-full keeps checking the certificate against it.
+		cfg.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", dialAddr)
+		}
+		if cfg.TLSConfig != nil {
+			cfg.TLSConfig.ServerName = spec.ServerName()
+		}
+	}
 	return cfg, nil
 }
 

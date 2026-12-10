@@ -306,3 +306,61 @@ func TestSQLiteDateIsUnaffected(t *testing.T) {
 		t.Errorf("sqlite date = %#v, want the full instant", got)
 	}
 }
+
+// TestTunnelKeepsRealServerName pins the tunnel split for ClickHouse: Addr and
+// the TLS ServerName stay the real endpoint, DialContext follows the listener.
+func TestTunnelKeepsRealServerName(t *testing.T) {
+	spec := base()
+	spec.TLS = mink.TLSVerifyFull
+	spec.DialAddr = "127.0.0.1:48123"
+	spec.TLSName = spec.Host
+
+	cfg, err := clickhouse.Config(spec)
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if len(cfg.Addr) != 1 || cfg.Addr[0] != "ch.internal:9000" {
+		t.Errorf("addr = %v, want [ch.internal:9000]", cfg.Addr)
+	}
+	if cfg.TLS == nil || cfg.TLS.ServerName != "ch.internal" {
+		t.Fatalf("TLS = %+v, want ServerName ch.internal", cfg.TLS)
+	}
+	if cfg.TLS.InsecureSkipVerify {
+		t.Error("verify-full must verify the certificate")
+	}
+	t.Logf("clickhouse TLS ServerName = %q (dial %s)", cfg.TLS.ServerName, spec.ConnectAddr())
+	if cfg.DialContext == nil {
+		t.Fatal("DialContext is nil; the driver would dial the real host")
+	}
+
+	// DialContext must ignore the address it is handed and use the tunnel.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	spec.DialAddr = ln.Addr().String()
+	spec.TLSName = spec.Host
+	cfg, err = clickhouse.Config(spec)
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	conn, err := cfg.DialContext(t.Context(), "ch.internal:9000")
+	if err != nil {
+		t.Fatalf("DialContext: %v", err)
+	}
+	conn.Close()
+	select {
+	case got := <-accepted:
+		got.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("DialContext did not reach the tunnel listener")
+	}
+}

@@ -12,9 +12,11 @@ go test ./...
 
 - Go 版本下限由 `go.mod` 的 `go` 指令决定（目前 1.27，`modernc.org/sqlite`
   自身要求 1.26）；不要为了用新语法随手抬高它。
-- 直接依赖只有五个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
+- 直接依赖只有八个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
   `modernc.org/sqlite`、`github.com/go-sql-driver/mysql`、
-  `github.com/ClickHouse/clickhouse-go/v2`。加新依赖前先问：能不能用
+  `github.com/ClickHouse/clickhouse-go/v2`、`github.com/jackc/pgx/v5`、
+  `golang.org/x/term`（隐藏输入）、`golang.org/x/crypto`（SSH）与
+  `github.com/kevinburke/ssh_config`（ssh config 解析）。加新依赖前先问：能不能用
   标准库做。
 - 不要引入 viper 或第二个 CLI 框架；flag 解析与命令树都在 cobra/pflag 里完成。
 - 测试只用 `:memory:` SQLite 和 `t.TempDir()` 下的临时文件，不连真实数据库服务，
@@ -75,10 +77,31 @@ go test ./...
   `credential_in_use` 并列出引用者，`--force` 才删；`credential rename` 同一次运行里
   改写数据源引用。新增错误码只允许 `credential_locked` 与 `credential_in_use`。
 - **密码入口只有 stdin 与隐藏提示**：绝不加 `--password`；隐藏输入只允许
-  `golang.org/x/term`（唯一新增直接依赖）。非 TTY 不给 `--password-stdin` 时报
+  `golang.org/x/term`。非 TTY 不给 `--password-stdin` 时报
   `usage`，不阻塞读 stdin。
 - **测试**：注入 `t.TempDir()` 作为 `Home`，并用 `t.Setenv("MINK_MASTER_KEY", "")`
   隔离本机 key；绝不读写真实 `~/.mink`，不连真实数据库。
+
+### 隧道层
+
+- **一次调用一条隧道，不常驻**：`net.Listen("tcp", "127.0.0.1:0")` 取随机端口，SSH
+  `direct-tcpip` 转发到 `Host:Port`，驱动连本地端口，`Conn.Close` 同时关监听与所有
+  SSH 连接（含每一跳）。只监听 `127.0.0.1`；没有 `--bind`、没有后台隧道、没有连接复用。
+- **拨号地址与 TLS 名分开**：隧道只设置 `Spec.DialAddr`（`127.0.0.1:<port>`）和
+  `Spec.TLSName`（仍是数据源真实 `Host`）。驱动只认 `Spec.ConnectAddr()` /
+  `Spec.ServerName()`，不许在驱动里判断“有没有隧道”，也不许出现 ssh 字段分支。
+  MySQL 用 connector + `tls.Config{ServerName}`，PostgreSQL 用 `pgconn.Config.DialFunc`，
+  ClickHouse 用 `Options.DialContext`；`verify-full` 的 `ServerName` 必须是真实主机名。
+- **逐跳独立校验**：ProxyJump 的每一跳各自解析 ssh config、各自认证、各自用
+  `known_hosts` 校验主机密钥。默认 `known_hosts` 严格模式；`none` 必须显式指定且只在
+  CLI 层往 stderr 打一行警告（库不打印）。`known_hosts` 缺失报 `config`，不静默放行。
+- **密码仍然只有环境变量入口**：`SSH.PassphraseEnv` 存变量名，CLI 在 `openSpec` 里读
+  值放进运行时 `SSH.Secret`；没有 `--ssh-password`，库里没有明文字段，show/list 只输出
+  `output.DataSourceSSH`（无 secret）。`~/.ssh/config` 只在填了 `Alias` 时读取，显式
+  字段逐个覆盖。
+- **失败只有一个 code**：`ssh_tunnel_failed`，message 带阶段（`config`/`resolve`/`dial`/
+  `handshake`/`auth`/`hostkey`/`forward`），退出码 1。建好隧道后先做一次探测连接，把
+  “目标不可达”归到 `forward`，不要让驱动报成 `connect_failed`。
 
 ## 注释
 
