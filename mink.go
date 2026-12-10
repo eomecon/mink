@@ -1,0 +1,381 @@
+// Package mink is a small, agent-oriented SQL execution core.
+//
+// The library is the product and cmd/mink is a thin shell around it. Open
+// creates one handle per data source; Exec runs a list of statements in order,
+// stops at the first failure and reports per-statement results that map one to
+// one onto the CLI's JSON output contract.
+//
+// Two properties are deliberate:
+//
+//   - No implicit retries. Every statement in a Batch runs at most once, so a
+//     failure is never masked by a replay with different side effects.
+//   - One statement per Stmt. The core never concatenates SQL with
+//     multiStatements=true, which keeps every error attributable to its
+//     statement.
+package mink
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Version is the released library and CLI version.
+const Version = "0.1.0"
+
+// SchemaVersion is the version of the result envelope this package produces.
+const SchemaVersion = 1
+
+// DefaultPreview is the number of rows returned per statement when Opts.Preview
+// is unset and Opts.Full is false.
+const DefaultPreview = 20
+
+// Statement outcomes reported in Result.Outcome.
+const (
+	OutcomeRows     = "rows"     // statement returned a result set
+	OutcomeAffected = "affected" // statement ran without a result set
+	OutcomeFailed   = "failed"   // statement failed, see Result.Error
+)
+
+// Statement error codes reported in StmtError.Code.
+const (
+	CodeStatementFailed = "statement_failed"
+	CodeContextCanceled = "context_canceled"
+)
+
+// ErrClosed is returned when a Conn is used after Close.
+var ErrClosed = errors.New("mink: connection is closed")
+
+// ErrNoStatements is returned when Exec is called with no statements.
+var ErrNoStatements = errors.New("mink: no statements to execute")
+
+// Spec describes how to reach a data source.
+//
+// Driver is a registered driver type ("sqlite", "sqlite3"). DSN is the
+// driver-specific target: for SQLite a file path or ":memory:".
+type Spec struct {
+	Driver string
+	DSN    string
+}
+
+// OpenFunc opens a database handle for a Spec.
+type OpenFunc func(ctx context.Context, spec Spec) (*sql.DB, error)
+
+// Driver is a registered driver type.
+type Driver struct {
+	Type string
+	Open OpenFunc
+}
+
+var (
+	driversMu sync.RWMutex
+	drivers   = make(map[string]Driver)
+)
+
+// Register adds a driver type. It panics on an empty or duplicate type: drivers
+// register from init, so a clash is a programming error rather than a runtime
+// condition callers could handle.
+func Register(d Driver) {
+	typ := strings.ToLower(strings.TrimSpace(d.Type))
+	if typ == "" {
+		panic("mink: driver type must not be empty")
+	}
+	if d.Open == nil {
+		panic("mink: driver " + typ + " has no Open function")
+	}
+	driversMu.Lock()
+	defer driversMu.Unlock()
+	if _, ok := drivers[typ]; ok {
+		panic("mink: driver " + typ + " registered twice")
+	}
+	drivers[typ] = Driver{Type: typ, Open: d.Open}
+}
+
+// Drivers returns the registered driver types, sorted.
+func Drivers() []string {
+	driversMu.RLock()
+	defer driversMu.RUnlock()
+	out := make([]string, 0, len(drivers))
+	for typ := range drivers {
+		out = append(out, typ)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DriverFor looks up a registered driver type, case-insensitively.
+func DriverFor(typ string) (Driver, bool) {
+	driversMu.RLock()
+	defer driversMu.RUnlock()
+	d, ok := drivers[strings.ToLower(strings.TrimSpace(typ))]
+	return d, ok
+}
+
+// Stmt is a single SQL statement with optional arguments. The core executes it
+// exactly once.
+type Stmt struct {
+	SQL  string
+	Args []any
+}
+
+// Opts tunes one Exec run. Options only change what is returned, never what
+// runs: every statement still executes at most once.
+type Opts struct {
+	// Preview caps the rows returned per statement. Zero means DefaultPreview.
+	Preview int
+	// Full disables Preview and returns every row.
+	Full bool
+}
+
+// rowLimit is the number of rows to keep, or -1 for unlimited.
+func (o Opts) rowLimit() int {
+	if o.Full {
+		return -1
+	}
+	if o.Preview > 0 {
+		return o.Preview
+	}
+	return DefaultPreview
+}
+
+// StmtError is a statement failure. Code is stable and machine readable;
+// Message is the driver's message, unchanged.
+type StmtError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *StmtError) Error() string { return e.Message }
+
+// Skipped is a statement that never ran because an earlier one failed.
+type Skipped struct {
+	Stmt   string `json:"stmt"`
+	Reason string `json:"reason"`
+}
+
+// Result is the outcome of one statement.
+//
+// Outcome is one of OutcomeRows, OutcomeAffected or OutcomeFailed. Count is the
+// number of rows affected for statements without a result set, and the total
+// number of rows produced by a query even when Rows was truncated by
+// Opts.Preview, so a caller can detect truncation by comparing len(Rows) to
+// Count.
+type Result struct {
+	Stmt    string      `json:"stmt"`
+	Outcome string      `json:"outcome"`
+	Count   int64       `json:"count"`
+	Cols    [][3]string `json:"cols"`
+	Rows    [][]any     `json:"rows"`
+	Error   *StmtError  `json:"error,omitempty"`
+}
+
+// Batch is the outcome of one Exec run.
+//
+// Success is true only when every statement ran and none failed. Results holds
+// the statements that ran, including the one that failed; Skipped holds the
+// statements that never ran.
+type Batch struct {
+	Version int       `json:"version"`
+	Success bool      `json:"success"`
+	Results []Result  `json:"results"`
+	Skipped []Skipped `json:"skipped"`
+}
+
+// Conn is one open data source. It owns exactly one database handle and one
+// underlying connection, which keeps :memory: databases stable across
+// statements.
+type Conn struct {
+	driver string
+	db     *sql.DB
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// Open resolves a driver and opens a single connection to the data source.
+func Open(ctx context.Context, spec Spec) (*Conn, error) {
+	if strings.TrimSpace(spec.Driver) == "" {
+		return nil, errors.New("mink: spec.Driver is required")
+	}
+	if strings.TrimSpace(spec.DSN) == "" {
+		return nil, errors.New("mink: spec.DSN is required")
+	}
+	d, ok := DriverFor(spec.Driver)
+	if !ok {
+		return nil, fmt.Errorf("mink: unknown driver %q (registered: %s)", spec.Driver, strings.Join(Drivers(), ", "))
+	}
+	db, err := d.Open(ctx, spec)
+	if err != nil {
+		return nil, fmt.Errorf("mink: open %s: %w", d.Type, err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("mink: open %s: %w", d.Type, err)
+	}
+	return &Conn{driver: d.Type, db: db}, nil
+}
+
+// Driver reports the resolved driver type.
+func (c *Conn) Driver() string { return c.driver }
+
+// Close releases the database handle. It is safe to call more than once.
+func (c *Conn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	return c.db.Close()
+}
+
+// Exec runs stmts in order on one connection and stops at the first failure.
+//
+// A statement error is reported in the Batch, not as an error return: callers
+// inspect Batch.Success and Result.Error. The error return is reserved for
+// conditions that prevent running at all (no statements, a closed Conn, or a
+// context already canceled).
+func (c *Conn) Exec(ctx context.Context, stmts []Stmt, opts Opts) (Batch, error) {
+	if len(stmts) == 0 {
+		return Batch{}, ErrNoStatements
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return Batch{}, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return Batch{}, err
+	}
+
+	batch := Batch{
+		Version: SchemaVersion,
+		Success: true,
+		Results: make([]Result, 0, len(stmts)),
+		Skipped: make([]Skipped, 0),
+	}
+	limit := opts.rowLimit()
+
+	for _, stmt := range stmts {
+		if !batch.Success {
+			batch.Skipped = append(batch.Skipped, Skipped{
+				Stmt:   stmt.SQL,
+				Reason: "not executed: an earlier statement failed",
+			})
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			batch.Success = false
+			batch.Skipped = append(batch.Skipped, Skipped{
+				Stmt:   stmt.SQL,
+				Reason: "not executed: context canceled",
+			})
+			continue
+		}
+		res := c.execStmt(ctx, stmt, limit)
+		batch.Results = append(batch.Results, res)
+		if res.Error != nil {
+			batch.Success = false
+		}
+	}
+	return batch, nil
+}
+
+// execStmt runs one statement and classifies the result.
+func (c *Conn) execStmt(ctx context.Context, stmt Stmt, limit int) Result {
+	res := Result{
+		Stmt: stmt.SQL,
+		Cols: make([][3]string, 0),
+		Rows: make([][]any, 0),
+	}
+	if IsQuery(stmt.SQL) {
+		res.Outcome = OutcomeRows
+		if err := c.query(ctx, stmt, &res, limit); err != nil {
+			return failedResult(stmt.SQL, err)
+		}
+		return res
+	}
+
+	res.Outcome = OutcomeAffected
+	out, err := c.db.ExecContext(ctx, stmt.SQL, stmt.Args...)
+	if err != nil {
+		return failedResult(stmt.SQL, err)
+	}
+	// RowsAffected is best effort: drivers may not support it for every
+	// statement, and a zero count is harmless for the caller.
+	if n, err := out.RowsAffected(); err == nil {
+		res.Count = n
+	}
+	return res
+}
+
+// query reads a result set. It keeps at most limit rows but counts all of them,
+// so callers can tell a truncated result from a short one.
+func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) error {
+	rows, err := c.db.QueryContext(ctx, stmt.SQL, stmt.Args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]int, len(types))
+	cols := make([][3]string, len(types))
+	encodings := make([]string, len(types))
+	for i, t := range types {
+		cols[i] = [3]string{columnName(t.Name(), seen), t.DatabaseTypeName(), ""}
+		if isBinaryType(t.DatabaseTypeName()) {
+			encodings[i] = EncodingBase64
+		}
+	}
+
+	values := make([]any, len(types))
+	dest := make([]any, len(types))
+	for i := range values {
+		dest[i] = &values[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		res.Count++
+		if limit >= 0 && len(res.Rows) >= limit {
+			continue
+		}
+		row := make([]any, len(values))
+		for i, v := range values {
+			row[i], encodings[i] = NormalizeValue(v, encodings[i])
+		}
+		res.Rows = append(res.Rows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i, enc := range encodings {
+		cols[i][2] = enc
+	}
+	res.Cols = cols
+	return nil
+}
+
+// failedResult builds a Result for a statement that failed.
+func failedResult(sqlText string, err error) Result {
+	code := CodeStatementFailed
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		code = CodeContextCanceled
+	}
+	return Result{
+		Stmt:    sqlText,
+		Outcome: OutcomeFailed,
+		Cols:    make([][3]string, 0),
+		Rows:    make([][]any, 0),
+		Error:   &StmtError{Code: code, Message: err.Error()},
+	}
+}
