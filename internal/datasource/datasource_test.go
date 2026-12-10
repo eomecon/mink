@@ -135,6 +135,15 @@ func TestTypeCatalog(t *testing.T) {
 		{"starrocks", "mysql", 9030, datasource.KindNetwork},
 		{"doris", "mysql", 9030, datasource.KindNetwork},
 		{"oceanbase", "mysql", 2881, datasource.KindNetwork},
+		{"postgres", "postgres", 5432, datasource.KindNetwork},
+		{"postgresql", "postgres", 5432, datasource.KindNetwork},
+		{"pgsql", "postgres", 5432, datasource.KindNetwork},
+		{"cockroach", "postgres", 5432, datasource.KindNetwork},
+		{"cockroachdb", "postgres", 5432, datasource.KindNetwork},
+		{"crdb", "postgres", 5432, datasource.KindNetwork},
+		{"yugabyte", "postgres", 5433, datasource.KindNetwork},
+		{"yugabytedb", "postgres", 5433, datasource.KindNetwork},
+		{"yb", "postgres", 5433, datasource.KindNetwork},
 		{"sqlite", "sqlite", 0, datasource.KindFile},
 		{"sqlite3", "sqlite3", 0, datasource.KindFile},
 	}
@@ -156,7 +165,7 @@ func TestTypeCatalog(t *testing.T) {
 		t.Errorf("TypeNames = %v, want %d entries", names, len(cases))
 	}
 	help := datasource.TypeHelp()
-	for _, want := range []string{"mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "sqlite (file)"} {
+	for _, want := range []string{"mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "postgres (5432)", "cockroachdb (5432)", "yugabytedb (5433)", "sqlite (file)"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("TypeHelp = %q, missing %q", help, want)
 		}

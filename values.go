@@ -2,8 +2,10 @@ package mink
 
 import (
 	"bytes"
+	"database/sql/driver"
 	"encoding/base64"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +15,14 @@ import (
 
 // EncodingBase64 is the Cols encoding marker for binary columns.
 const EncodingBase64 = "base64"
+
+// Layouts for the date and time types PostgreSQL hands back as time.Time.
+// A plain timestamp carries no zone, so its layout has no suffix; a
+// timestamptz keeps whatever offset its value carries.
+const (
+	dateLayout      = "2006-01-02"
+	timestampLayout = "2006-01-02T15:04:05.999999999"
+)
 
 // NormalizeValue renders a driver value the way the output contract requires:
 // numbers become strings (so 2^63-1 and decimals survive untouched), binary
@@ -26,7 +36,28 @@ const EncodingBase64 = "base64"
 // and re-encoding those would destroy the server's exact bytes. When no
 // encoding is known yet, invalid UTF-8 or an embedded NUL marks the column
 // binary.
+//
+// NormalizeValue treats every time.Time as an absolute instant and renders it
+// in UTC. Callers that know the declared column type use NormalizeColumnValue,
+// which can keep a date or a zoned timestamp in the shape its type implies.
 func NormalizeValue(v any, current string) (any, string) {
+	return NormalizeColumnValue(v, "", current)
+}
+
+// NormalizeColumnValue is NormalizeValue with the column's declared type
+// available. Drivers disagree about which Go types represent a column, and
+// PostgreSQL's stdlib adapter returns date, timestamp and timestamptz columns
+// as time.Time, so the declared name is what distinguishes a date from an
+// instant.
+//
+// Only the exact names are consulted. MySQL's DATETIME never reaches this
+// package as a time.Time, and an untyped expression column keeps the driver's
+// name empty, so both stay on the historical UTC rendering.
+func NormalizeColumnValue(v any, declaredType, current string) (any, string) {
+	return normalizeColumnValue(v, declaredType, current, 0)
+}
+
+func normalizeColumnValue(v any, declaredType, current string, depth int) (any, string) {
 	switch x := v.(type) {
 	case nil:
 		return nil, current
@@ -46,10 +77,51 @@ func NormalizeValue(v any, current string) (any, string) {
 	case string:
 		return x, current
 	case time.Time:
-		return x.UTC().Format(time.RFC3339Nano), current
+		return formatTime(x, declaredType), current
+	case driver.Valuer:
+		// Some drivers hand back a value type instead of a driver.Value.
+		// pgtype.Numeric is the important case: its Value() is the exact
+		// decimal text, including NaN and Infinity, so the number never
+		// passes through float64. Depth bounds a Valuer that returns itself.
+		if depth < 2 {
+			if value, ok := valuerValue(x); ok {
+				return normalizeColumnValue(value, declaredType, current, depth+1)
+			}
+		}
+		return fmt.Sprint(x), current
 	default:
 		return fmt.Sprint(x), current
 	}
+}
+
+// formatTime renders a time.Time in the shape its declared type implies. The
+// offset of the value itself is preserved; no conversion to UTC or to the
+// process's local zone happens here.
+func formatTime(t time.Time, declaredType string) string {
+	switch strings.ToUpper(strings.TrimSpace(declaredType)) {
+	case "DATE":
+		return t.Format(dateLayout)
+	case "TIMESTAMP":
+		return t.Format(timestampLayout)
+	case "TIMESTAMPTZ":
+		return t.Format(time.RFC3339Nano)
+	default:
+		return t.UTC().Format(time.RFC3339Nano)
+	}
+}
+
+// valuerValue calls a driver.Valuer, guarding against a nil pointer receiver
+// that would panic inside the driver's method.
+func valuerValue(v any) (any, bool) {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
+		return nil, false
+	}
+	value, err := v.(driver.Valuer).Value()
+	if err != nil {
+		return nil, false
+	}
+	return value, true
 }
 
 // ColumnTypeName returns the declared type to report for a column. The driver's
@@ -83,8 +155,16 @@ func ColumnTypeName(declared string, sample any) string {
 // ColumnEncoding returns the encoding marker for a column: EncodingBase64 for
 // binary columns, empty otherwise. The declared type decides; a sample value
 // decides only when the driver declared no type.
+//
+// A string value keeps a declared binary type from being marked Base64:
+// PostgreSQL's bit columns are declared BIT but arrive as "101", while MySQL's
+// BIT arrives as raw bytes. Encoding is a property of the value, not just the
+// name.
 func ColumnEncoding(declared string, sample any) string {
 	if isBinaryType(declared) {
+		if _, text := sample.(string); text {
+			return ""
+		}
 		return EncodingBase64
 	}
 	if strings.TrimSpace(declared) == "" {
@@ -108,7 +188,8 @@ func isBinaryType(declaredType string) bool {
 		return false
 	}
 	// BLOB covers TINYBLOB/MEDIUMBLOB/LONGBLOB; BINARY covers VARBINARY.
-	if strings.Contains(t, "BLOB") || strings.Contains(t, "BINARY") {
+	// BYTEA is PostgreSQL's binary column type.
+	if strings.Contains(t, "BLOB") || strings.Contains(t, "BINARY") || t == "BYTEA" {
 		return true
 	}
 	// BIT columns carry bit fields, which drivers hand back as raw bytes.

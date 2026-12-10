@@ -361,11 +361,12 @@ func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) err
 	}
 	seen := make(map[string]int, len(types))
 	cols := make([][3]string, len(types))
+	declared := make([]string, len(types))
 	encodings := make([]string, len(types))
 	for i, t := range types {
-		name := strings.TrimSpace(t.DatabaseTypeName())
-		cols[i] = [3]string{columnName(t.Name(), seen), name, ""}
-		encodings[i] = ColumnEncoding(name, nil)
+		declared[i] = strings.TrimSpace(t.DatabaseTypeName())
+		cols[i] = [3]string{columnName(t.Name(), seen), declared[i], ""}
+		encodings[i] = ColumnEncoding(declared[i], nil)
 	}
 
 	values := make([]any, len(types))
@@ -385,12 +386,17 @@ func (c *Conn) query(ctx context.Context, stmt Stmt, res *Result, limit int) err
 		for i, v := range values {
 			// Some drivers (SQLite among them) report no type for an
 			// expression column. The first value seen labels the column so
-			// the envelope never carries an unnamed type.
+			// the envelope never carries an unnamed type, and later rows do
+			// not rename it when their Go type differs.
 			cols[i][1] = ColumnTypeName(cols[i][1], v)
-			if encodings[i] == "" {
-				encodings[i] = ColumnEncoding(cols[i][1], v)
+			// A declared binary type marks the column Base64 even before a
+			// row is read, but a textual value must clear that marker:
+			// PostgreSQL's bit columns are declared BIT and arrive as "101".
+			// A NULL row keeps the marker implied by the type.
+			if enc := ColumnEncoding(declared[i], v); enc != "" || v != nil {
+				encodings[i] = enc
 			}
-			row[i], encodings[i] = NormalizeValue(v, encodings[i])
+			row[i], encodings[i] = NormalizeColumnValue(v, declared[i], encodings[i])
 		}
 		res.Rows = append(res.Rows, row)
 	}

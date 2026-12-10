@@ -138,15 +138,16 @@ func (a *App) datasourceAddCmd() *cobra.Command {
 
 File types (sqlite, sqlite3) need --path; relative paths are resolved to
 absolute ones so later runs from another directory still reach the same file.
-Network types (the MySQL protocol family) need --host and take --port,
---username, --password-env, --database, --tls and --property.
+Network types (the MySQL and PostgreSQL protocol families) need --host and take
+--port, --username, --password-env, --database, --tls and --property.
 
 The password itself is never accepted on the command line: --password-env names
 an environment variable, and the value is read only when connecting.`,
 		Example: `  mink datasource add --name local --type sqlite --path ./app.db
   mink datasource add --name scratch --path :memory:
   mink datasource add --name app --type mysql --host 127.0.0.1 --username app --password-env APP_DB_PASSWORD --database app
-  mink datasource add --name tidb --type tidb --host tidb.internal --password-env TIDB_PASSWORD --tls skip-verify`,
+  mink datasource add --name tidb --type tidb --host tidb.internal --password-env TIDB_PASSWORD --tls skip-verify
+  mink datasource add --name pg --type postgres --host pg.internal --username app --password-env PG_PASSWORD --database app --tls verify-full`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if strings.TrimSpace(name) == "" {
