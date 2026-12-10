@@ -12,8 +12,8 @@ stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，
 
 ## 安装
 
-需要 Go 1.24 或更高（`modernc.org/sqlite` 的 `go` 指令是下限）。SQLite 是纯 Go
-编译，不需要 cgo，也不需要本地数据库服务。
+需要 Go 1.27 或更高（`go.mod` 的 `go` 指令是下限，`modernc.org/sqlite` 自身要求 1.26）。
+SQLite 是纯 Go 编译，不需要 cgo，也不需要本地数据库服务。
 
 ```sh
 go build -o bin/mink ./cmd/mink   # 本地构建
