@@ -1,9 +1,10 @@
 // Package datasource stores data source definitions in ~/.mink/datasources.json.
 //
 // A record keeps connection coordinates, never a password: PasswordEnv names
-// the environment variable the CLI reads at connect time. The file is private
-// (0600), but a stored password would still be a secret copied into a backup,
-// so the model has no field for one.
+// the environment variable the CLI reads at connect time, and Credential names
+// a record in the separate credential store. The file is private (0600), but a
+// stored password would still be a secret copied into a backup, so the model
+// has no field for one.
 package datasource
 
 import (
@@ -29,9 +30,11 @@ const (
 	fileMode os.FileMode = 0o600
 )
 
-// Version is the on-disk schema version. Version 2 added the connection fields;
-// version 1 records (id/name/type/path only) still load unchanged.
-const Version = 2
+// Version is the on-disk schema version. Version 2 added the connection fields,
+// version 3 added the credential reference. Older records still load unchanged:
+// version 1 has id/name/type/path only, and version 2 resolves its password
+// through password_env exactly as before.
+const Version = 3
 
 // Kind separates file-backed data sources from ones reached over a network.
 type Kind string
@@ -157,8 +160,9 @@ func (e *NotFoundError) Error() string { return fmt.Sprintf("datasource: %q not 
 
 // Spec is one stored data source.
 //
-// PasswordEnv holds the *name* of an environment variable; the password itself
-// is never part of a record, of the file or of argv.
+// PasswordEnv holds the *name* of an environment variable, and Credential holds
+// the name or id of a stored credential; the password itself is never part of a
+// record, of the file or of argv.
 type Spec struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
@@ -168,6 +172,7 @@ type Spec struct {
 	Port        int               `json:"port,omitempty"`
 	Username    string            `json:"username,omitempty"`
 	PasswordEnv string            `json:"password_env,omitempty"`
+	Credential  string            `json:"credential,omitempty"`
 	Database    string            `json:"database,omitempty"`
 	TLS         string            `json:"tls,omitempty"`
 	Props       map[string]string `json:"props,omitempty"`
@@ -291,12 +296,60 @@ func (s *Store) Add(ds Spec) (Spec, error) {
 	return ds, nil
 }
 
+// Update replaces a stored record identified by Spec.ID and writes the file.
+//
+// It is the path behind `credential import-env`: the password source changes
+// while the record keeps its id and name.
+func (s *Store) Update(ds Spec) (Spec, error) {
+	current, ok := s.Find(ds.ID)
+	if !ok {
+		return Spec{}, &NotFoundError{Ref: ds.ID}
+	}
+	ds.Name = strings.TrimSpace(ds.Name)
+	ds.Type = strings.ToLower(strings.TrimSpace(ds.Type))
+	ds.Path = strings.TrimSpace(ds.Path)
+	if ds.Name == "" {
+		return Spec{}, &InvalidError{Msg: "name must not be empty"}
+	}
+	if ds.Type == "" {
+		return Spec{}, &InvalidError{Msg: "type must not be empty"}
+	}
+	typ, ok := LookupType(ds.Type)
+	if !ok {
+		return Spec{}, &InvalidError{Msg: fmt.Sprintf("unknown data source type %q (known: %s)", ds.Type, strings.Join(TypeNames(), ", "))}
+	}
+	if err := normalize(&ds, typ); err != nil {
+		return Spec{}, err
+	}
+	for _, item := range s.items {
+		if item.Name == ds.Name && item.ID != current.ID {
+			return Spec{}, &ExistsError{Name: ds.Name}
+		}
+	}
+	previous := s.items
+	replaced := make([]Spec, len(s.items))
+	for i, item := range s.items {
+		if item.ID == current.ID {
+			replaced[i] = ds
+			continue
+		}
+		replaced[i] = item
+	}
+	s.items = replaced
+	if err := s.Save(); err != nil {
+		s.items = previous
+		return Spec{}, err
+	}
+	return ds, nil
+}
+
 // normalize trims a record and fills the defaults its type implies. It is the
 // only place that knows how a type class is shaped.
 func normalize(ds *Spec, typ Type) error {
 	ds.Host = strings.TrimSpace(ds.Host)
 	ds.Username = strings.TrimSpace(ds.Username)
 	ds.PasswordEnv = strings.TrimSpace(ds.PasswordEnv)
+	ds.Credential = strings.TrimSpace(ds.Credential)
 	ds.Database = strings.TrimSpace(ds.Database)
 	ds.TLS = strings.ToLower(strings.TrimSpace(ds.TLS))
 
@@ -305,8 +358,8 @@ func normalize(ds *Spec, typ Type) error {
 		if ds.Path == "" {
 			return &InvalidError{Msg: fmt.Sprintf("data source type %q requires a path", typ.Name)}
 		}
-		if ds.Host != "" || ds.Port != 0 || ds.Username != "" || ds.PasswordEnv != "" || ds.Database != "" || ds.TLS != "" || len(ds.Props) != 0 {
-			return &InvalidError{Msg: fmt.Sprintf("data source type %q is file based; host, port, username, password_env, database, tls and properties do not apply", typ.Name)}
+		if ds.Host != "" || ds.Port != 0 || ds.Username != "" || ds.PasswordEnv != "" || ds.Credential != "" || ds.Database != "" || ds.TLS != "" || len(ds.Props) != 0 {
+			return &InvalidError{Msg: fmt.Sprintf("data source type %q is file based; host, port, username, password_env, credential, database, tls and properties do not apply", typ.Name)}
 		}
 	case KindNetwork:
 		if ds.Path != "" {

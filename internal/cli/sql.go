@@ -10,7 +10,7 @@ import (
 )
 
 // usageSQLExecute is the one-line usage for sql execute.
-const usageSQLExecute = `mink sql execute --datasource <name|uuid> --command <sql> [--command <sql> ...] [--preview <rows>] [--full]`
+const usageSQLExecute = `mink sql execute --datasource <name|uuid> --command <sql> [--command <sql> ...] [--credential <name|id>] [--preview <rows>] [--full]`
 
 func (a *App) sqlCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -35,6 +35,7 @@ are listed under "skipped". Nothing is ever replayed.`,
 func (a *App) sqlExecuteCmd() *cobra.Command {
 	var (
 		datasourceRef string
+		credentialRef string
 		commands      []string
 		preview       int
 		full          bool
@@ -82,7 +83,7 @@ Exit code is 0 when success is true and 1 otherwise.`,
 				return a.fail(output.CodeNotFound, fmt.Sprintf("datasource %q not found", datasourceRef))
 			}
 
-			spec, err := a.openSpec(ds)
+			spec, err := a.openSpec(ds, credentialRef)
 			if err != nil {
 				return a.failOpen(ds, err)
 			}
@@ -102,6 +103,7 @@ Exit code is 0 when success is true and 1 otherwise.`,
 		},
 	}
 	cmd.Flags().StringVar(&datasourceRef, "datasource", "", "saved data source name or id (required)")
+	cmd.Flags().StringVar(&credentialRef, "credential", "", "saved credential name or id; overrides the data source's own")
 	cmd.Flags().StringArrayVar(&commands, "command", nil, "one SQL statement, repeat for ordered execution (required, repeatable)")
 	cmd.Flags().IntVar(&preview, "preview", 0, fmt.Sprintf("rows returned per statement (default %d)", mink.DefaultPreview))
 	cmd.Flags().BoolVar(&full, "full", false, "return every row, ignoring --preview")

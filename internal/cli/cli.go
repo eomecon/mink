@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/eomecon/mink"
+	"github.com/eomecon/mink/internal/credential"
 	"github.com/eomecon/mink/internal/datasource"
 	"github.com/eomecon/mink/internal/output"
 
@@ -41,18 +42,24 @@ func usagef(format string, args ...any) error {
 type App struct {
 	Stdout io.Writer
 	Stderr io.Writer
-	// Home is the directory holding datasources.json. Empty means the default
-	// (~/.mink).
+	// Stdin is where --password-stdin reads one line. Empty means os.Stdin.
+	Stdin io.Reader
+	// Home is the directory holding datasources.json and credentials.json.
+	// Empty means the default (~/.mink).
 	Home    string
 	Version string
 	// LookupEnv resolves environment variables such as a data source's
 	// PasswordEnv. Empty means os.LookupEnv; tests inject a fake.
 	LookupEnv func(string) (string, bool)
+	// PromptSecret reads a password without echo when --password-stdin is not
+	// given. Empty means the built-in terminal prompt, which refuses to read
+	// from a non-terminal so a pipe can never hang waiting for input.
+	PromptSecret func() (string, error)
 }
 
 // New returns an App writing to stdout and stderr.
 func New(stdout, stderr io.Writer, home string) *App {
-	return &App{Stdout: stdout, Stderr: stderr, Home: home, Version: mink.Version, LookupEnv: os.LookupEnv}
+	return &App{Stdout: stdout, Stderr: stderr, Stdin: os.Stdin, Home: home, Version: mink.Version, LookupEnv: os.LookupEnv}
 }
 
 // Run executes args and returns the process exit code.
@@ -151,6 +158,35 @@ func (a *App) store() (*datasource.Store, error) {
 	return datasource.Load(path)
 }
 
+// credentialPath resolves the credentials.json location.
+func (a *App) credentialPath() (string, error) {
+	if a.Home != "" {
+		return filepath.Join(a.Home, credential.FileName), nil
+	}
+	path, err := credential.DefaultPath()
+	if err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// credentialStore loads the credential store.
+func (a *App) credentialStore() (*credential.Store, error) {
+	path, err := a.credentialPath()
+	if err != nil {
+		return nil, err
+	}
+	return credential.Load(path)
+}
+
+// stdin is where commands that read a pipe get their input.
+func (a *App) stdin() io.Reader {
+	if a.Stdin != nil {
+		return a.Stdin
+	}
+	return os.Stdin
+}
+
 // root builds the command tree.
 func (a *App) root() *cobra.Command {
 	root := &cobra.Command{
@@ -161,11 +197,13 @@ stdout. Progress, warnings and hints go to stderr, so a caller can pipe stdout
 straight into a JSON parser.
 
 SQLite files, ClickHouse, the MySQL protocol family and the PostgreSQL protocol
-family are supported. ` + "`datasource`" + ` manages saved data sources, ` + "`sql execute`" + ` runs
-statements in order and stops at the first failure.`,
+family are supported. ` + "`datasource`" + ` manages saved data sources, ` + "`credential`" + ` manages
+encrypted passwords, ` + "`sql execute`" + ` runs statements in order and stops at the first
+failure.`,
 		Example: `  mink version
   mink datasource add --name local --type sqlite --path ./app.db
-  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --password-env APP_DB_PASSWORD --database app
+  mink credential add --name prod-app --username app --password-stdin --default
+  mink datasource add --name app --type mysql --host 127.0.0.1 --username app --credential prod-app --database app
   mink sql execute --datasource local --command 'select 1 as id'`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
@@ -181,7 +219,7 @@ statements in order and stops at the first failure.`,
 		return usagef("%s", err.Error())
 	})
 
-	root.AddCommand(a.datasourceCmd(), a.sqlCmd(), a.versionCmd())
+	root.AddCommand(a.datasourceCmd(), a.credentialCmd(), a.sqlCmd(), a.versionCmd())
 	return root
 }
 

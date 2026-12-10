@@ -33,6 +33,7 @@ go test ./...
 | `driver/pg` | PostgreSQL 协议驱动的注册（`TimeHintDeclared`）与连接配置（pgx stdlib、sslmode 映射、固定 libpq 凭据来源），服务 postgres、cockroachdb、yugabytedb 等别名 |
 | `driver/clickhouse` | ClickHouse 驱动的注册（`TimeHintUTC` + `DateTypes` + 嵌套类型判定）与连接配置（native / HTTP 协议切换、TLS 开关、settings 透传） |
 | `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、每类型可用的 TLS 模式、连接参数校验、密码环境变量解析 |
+| `internal/credential` | `~/.mink/credentials.json` 与 `~/.mink/key`：AES-256-GCM 加解密、AAD 绑定、主密钥解析（`MINK_MASTER_KEY` 优先）、默认凭据互斥、密码解析优先级；不 import `datasource`，调用方传中性的 `Resolve(Request)` |
 | `internal/output` | 输出契约：信封结构、JSON 编码、错误码 |
 | `internal/cli` | cobra 命令树、flag 校验、把库结果交给 output |
 | `cmd/mink` | 只有 `main`，注册驱动（blank import），调用 `cli.App.Run` 并 `os.Exit` |
@@ -51,7 +52,33 @@ go test ./...
   数据（名字、驱动、kind、默认端口、该类型可表达的 TLS 模式）。
 - `internal/` 的生产代码不许 import 任何驱动包；驱动只在 `cmd/mink` 里 blank import
   注册（`internal/cli` 的测试文件为了端到端覆盖可以 blank import，见文件内注释）。
-- 不要加 MCP、UI、结果落盘、analytics、加密存储。
+- 不要加 MCP、UI、结果落盘、analytics、系统钥匙串、TUI 交互向导。
+
+### 凭据层
+
+- **明文只存在于内存**。`credential.Secret` 只有 `key_id`/`nonce`/`ciphertext`；
+  `credential.Entry.Secret` 带 `json:"-"`，磁盘形状是包内的 `diskEntry`；
+  CLI 只用 `output.Credential`（没有 secret/密文字段）。任何命令、错误 message、
+  stderr、日志都不许出现密码；报错点名凭据名或环境变量名，不点名值。
+- **主密钥**：`~/.mink/key` 32 字节随机、0600，只在第一次加密密码时生成；
+  `MINK_MASTER_KEY`（base64 的 32 字节）优先于文件，设置后不写 key 文件。密钥缺失、
+  不匹配、密文被改动、AAD 错位，统一返回 `credential.LockedError` → CLI
+  `code=credential_locked`：不 panic、不当空密码、不删 `credentials.json`。message
+  必须带「`~/.mink/key` 和 `credentials.json` 一起备份」的提示。
+- **AAD 绑 `id + key_id`**。不要为了“兼容”加无 AAD 的解密回退，也不要让密文能跨记录
+  复用；默认凭据全库最多一条，`Add`/`SetDefault` 都要清掉其它记录上的 flag。
+- **解析顺序只有一处**：`credential.Store.Resolve`（`--credential` > 数据源
+  `credential` > `password_env` > 默认凭据 > `missing_credential`）。CLI 不许另写一套；
+  数据源 username 非空时优先于凭据 username。配置了 `password_env` 但变量未设置时
+  点名变量并停下，不回落默认凭据（保证 v2 行为不变）。
+- **引用检查留在 CLI**：`credential remove` 在被数据源引用时返回
+  `credential_in_use` 并列出引用者，`--force` 才删；`credential rename` 同一次运行里
+  改写数据源引用。新增错误码只允许 `credential_locked` 与 `credential_in_use`。
+- **密码入口只有 stdin 与隐藏提示**：绝不加 `--password`；隐藏输入只允许
+  `golang.org/x/term`（唯一新增直接依赖）。非 TTY 不给 `--password-stdin` 时报
+  `usage`，不阻塞读 stdin。
+- **测试**：注入 `t.TempDir()` 作为 `Home`，并用 `t.Setenv("MINK_MASTER_KEY", "")`
+  隔离本机 key；绝不读写真实 `~/.mink`，不连真实数据库。
 
 ## 注释
 
