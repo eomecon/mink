@@ -1,6 +1,7 @@
 package mink_test
 
 import (
+	"database/sql/driver"
 	"encoding/base64"
 	"testing"
 	"time"
@@ -45,6 +46,56 @@ func TestNormalizeValue(t *testing.T) {
 	}
 }
 
+// TestNormalizeColumnValue pins the type-directed rendering. PostgreSQL hands
+// date, timestamp and timestamptz columns back as time.Time, so the declared
+// name decides the shape; a value with no declared type keeps the historical
+// UTC rendering.
+func TestNormalizeColumnValue(t *testing.T) {
+	plus8 := time.FixedZone("+08", 8*3600)
+	cases := []struct {
+		name     string
+		value    any
+		declared string
+		want     string
+	}{
+		{"date", time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), "DATE", "2024-01-02"},
+		{"timestamp", time.Date(2024, 1, 2, 3, 4, 5, 123456789, time.UTC), "TIMESTAMP", "2024-01-02T03:04:05.123456789"},
+		{"timestamptz plus8", time.Date(2024, 1, 2, 3, 4, 5, 0, plus8), "TIMESTAMPTZ", "2024-01-02T03:04:05+08:00"},
+		{"timestamptz utc", time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), "TIMESTAMPTZ", "2024-01-02T03:04:05Z"},
+		{"timestamptz nanos", time.Date(2024, 1, 2, 3, 4, 5, 123456789, plus8), "TIMESTAMPTZ", "2024-01-02T03:04:05.123456789+08:00"},
+		{"undeclared keeps utc", time.Date(2024, 1, 2, 3, 4, 5, 0, plus8), "", "2024-01-01T19:04:05Z"},
+		{"mysql text untouched", []byte("2024-01-02 03:04:05"), "DATETIME", "2024-01-02 03:04:05"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, enc := mink.NormalizeColumnValue(tc.value, tc.declared, "")
+			if got != tc.want || enc != "" {
+				t.Errorf("NormalizeColumnValue(%#v, %q) = %#v, %q; want %q, empty", tc.value, tc.declared, got, enc, tc.want)
+			}
+		})
+	}
+}
+
+// fakeValuer stands in for a driver value type such as pgtype.Numeric: the
+// generic layer must ask it for its exact text instead of formatting the
+// struct.
+type fakeValuer struct{ text string }
+
+func (f fakeValuer) Value() (driver.Value, error) { return f.text, nil }
+
+// TestNormalizeValuer covers drivers that hand back a driver.Valuer.
+func TestNormalizeValuer(t *testing.T) {
+	got, enc := mink.NormalizeColumnValue(fakeValuer{text: "0.12345678901234567890123456789"}, "NUMERIC", "")
+	if got != "0.12345678901234567890123456789" || enc != "" {
+		t.Errorf("valuer = %#v, %q", got, enc)
+	}
+
+	var nilValuer *fakeValuer
+	if got, enc := mink.NormalizeColumnValue(nilValuer, "NUMERIC", ""); got == nil || enc != "" {
+		t.Errorf("nil valuer = %#v, %q; want a rendered form, not a panic", got, enc)
+	}
+}
+
 // TestColumnTypeName keeps the declared type when the driver supplies one and
 // labels the column from the first value when it does not.
 func TestColumnTypeName(t *testing.T) {
@@ -86,6 +137,10 @@ func TestColumnEncoding(t *testing.T) {
 		{"BINARY", nil, mink.EncodingBase64},
 		{"VARBINARY", nil, mink.EncodingBase64},
 		{"BIT", nil, mink.EncodingBase64},
+		{"BIT", "101", ""},
+		{"BIT", []byte{0x0a}, mink.EncodingBase64},
+		{"BYTEA", nil, mink.EncodingBase64},
+		{"BYTEA", []byte{0x00, 0xff}, mink.EncodingBase64},
 		{"DECIMAL", []byte("1.25"), ""},
 		{"DATETIME", []byte("2024-01-02 03:04:05"), ""},
 		{"VARCHAR", []byte("text"), ""},

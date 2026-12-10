@@ -57,15 +57,24 @@ type Type struct {
 
 // types is the accepted type catalogue, sorted by name.
 var types = []Type{
+	{Name: "cockroach", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
+	{Name: "cockroachdb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
+	{Name: "crdb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
 	{Name: "doris", Driver: "mysql", Kind: KindNetwork, DefaultPort: 9030},
 	{Name: "greatsql", Driver: "mysql", Kind: KindNetwork, DefaultPort: 3306},
 	{Name: "mariadb", Driver: "mysql", Kind: KindNetwork, DefaultPort: 3306},
 	{Name: "mysql", Driver: "mysql", Kind: KindNetwork, DefaultPort: 3306},
 	{Name: "oceanbase", Driver: "mysql", Kind: KindNetwork, DefaultPort: 2881},
+	{Name: "postgres", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
+	{Name: "postgresql", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
+	{Name: "pgsql", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
 	{Name: "sqlite", Driver: "sqlite", Kind: KindFile},
 	{Name: "sqlite3", Driver: "sqlite3", Kind: KindFile},
 	{Name: "starrocks", Driver: "mysql", Kind: KindNetwork, DefaultPort: 9030},
 	{Name: "tidb", Driver: "mysql", Kind: KindNetwork, DefaultPort: 4000},
+	{Name: "yb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5433},
+	{Name: "yugabyte", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5433},
+	{Name: "yugabytedb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5433},
 }
 
 // Types returns the accepted data source types.

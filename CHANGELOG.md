@@ -15,6 +15,16 @@
 - 类型保真：`DECIMAL`/`NUMERIC`/`BIGINT UNSIGNED` 与 `DATETIME`/`TIMESTAMP`/`DATE`
   按服务器原文输出字符串，`BLOB`/`BINARY`/`BIT` 走 Base64；声明类型为空时按值
   嗅探列类型，不留空、不写 `unknown`。
+- 新驱动 `driver/pg`（pgx v5 stdlib）：`--type` 支持 postgres、postgresql、pgsql
+  （5432）、cockroach、cockroachdb、crdb（5432）、yugabyte、yugabytedb、yb（5433）。
+  TLS 映射 `disable` → `disable`、`skip-verify` → `require`（加密、不校验证书）、
+  `preferred` → `prefer`、`verify-full` → `verify-full`；`sslrootcert`/`sslcert`/
+  `sslkey`/`passfile` 固定为空，不受本机 libpq 配置影响。
+- PostgreSQL 类型保真：`numeric` 以精确十进制文本输出（含 `NaN`、`Infinity`），
+  `date` → `YYYY-MM-DD`，无时区 `timestamp` → ISO 字符串，`timestamptz` →
+  RFC3339Nano；`bytea` 走 Base64；数组按 `{1,2,3}` 文本输出；`json`/`jsonb`、
+  `uuid`、`inet`、`cidr`、`macaddr` 原文字符串。`mink.NormalizeColumnValue` 成为
+  值规范化的入口，`NormalizeValue` 保持原有行为。
 
 ## 0.0.1 - 2026-12-11
 

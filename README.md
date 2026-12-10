@@ -1,7 +1,8 @@
 # mink
 
-面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件与
-MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、Doris、OceanBase）。
+面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
+MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、Doris、OceanBase）与
+PostgreSQL 协议家族（PostgreSQL、CockroachDB、YugabyteDB）。
 
 mink 的消费者是 agent，不是人。所以 `--help` 和输出格式优先于人类手感：每次运行在
 stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，进程退出码等于
@@ -65,6 +66,15 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `starrocks` | `mysql` | 9030 | StarRocks |
 | `doris` | `mysql` | 9030 | Apache Doris |
 | `oceanbase` | `mysql` | 2881 | OceanBase（MySQL 模式） |
+| `postgres` | `postgres` | 5432 | PostgreSQL |
+| `postgresql` | `postgres` | 5432 | `postgres` 的别名 |
+| `pgsql` | `postgres` | 5432 | `postgres` 的别名 |
+| `cockroach` | `postgres` | 5432 | CockroachDB |
+| `cockroachdb` | `postgres` | 5432 | `cockroach` 的别名 |
+| `crdb` | `postgres` | 5432 | `cockroach` 的别名 |
+| `yugabyte` | `postgres` | 5433 | YugabyteDB（YSQL） |
+| `yugabytedb` | `postgres` | 5433 | `yugabyte` 的别名 |
+| `yb` | `postgres` | 5433 | `yugabyte` 的别名 |
 | `sqlite` | `sqlite` | — | 本地文件 |
 | `sqlite3` | `sqlite3` | — | `sqlite` 的别名 |
 
@@ -74,8 +84,17 @@ go install github.com/eomecon/mink/cmd/mink@latest
 TLS 由 `--tls` 选择：`disable`（默认）、`skip-verify`、`preferred`、`verify-full`。
 驱动不支持的映射会显式报错，不会静默降级成明文。
 
+PostgreSQL 的 `sslmode` 没有 `skip-verify`，驱动把它映射成 `require`：连接加密，但
+不校验服务器证书。这正是 `skip-verify` 的含义，不存在“不校验也不加密”的可表达值，
+所以没有模式需要因此被拒绝。其余映射是 `disable` → `disable`、`preferred` → `prefer`、
+`verify-full` → `verify-full`（系统根证书 + 主机名校验）。库调用方也可以直接传
+PostgreSQL 的 `require` 拼写，它和 `skip-verify` 落点相同。驱动会把 `sslrootcert`、
+`sslcert`、`sslkey`、`passfile` 固定为空，避免本机 libpq 环境变量或 `~/.pgpass`
+改变信任链或补上调用方没有配置的客户端证书。
+
 本机没有 Docker 也能开发：单元测试不连真实服务器；只有设置了 `MINK_TEST_MYSQL_DSN`
-时，`driver/mysql` 的集成测试才会运行，否则 `t.Skip`。
+时 `driver/mysql` 的集成测试才运行，只有设置了 `MINK_TEST_PG_DSN` 时 `driver/pg`
+的集成测试才运行，否则 `t.Skip`。
 
 ## 示例
 
@@ -87,6 +106,11 @@ mink datasource add --name local --type sqlite --path ./app.db
 export APP_DB_PASSWORD='...'
 mink datasource add --name app --type mysql --host 127.0.0.1 \
   --username app --password-env APP_DB_PASSWORD --database app --tls preferred
+
+# 1c. 保存一个 PostgreSQL 家族数据源；YugabyteDB 用 --type yugabyte（默认 5433）
+export PG_PASSWORD='...'
+mink datasource add --name pg --type postgres --host 127.0.0.1 \
+  --username app --password-env PG_PASSWORD --database app --tls verify-full
 
 # 2. 一次运行里按序建表、写入；出错就停，不重放
 mink sql execute --datasource local \
@@ -193,10 +217,22 @@ mink sql execute --datasource local --command 'select name, value from metrics'
   进度条混在里面；这些都走 stderr。
 - **数值一律输出为字符串**：`integer`、`bigint`（含 2^63-1）、`BIGINT UNSIGNED`、
   `DECIMAL`/`NUMERIC`、浮点都按字符串给，避开 JSON number 对 64 位整数与精度的损失。
-- **时间保持服务器原文**：MySQL 的 `DATETIME`/`TIMESTAMP`/`DATE` 不经过驱动的
+- **时间保持服务器原文（MySQL）**：MySQL 的 `DATETIME`/`TIMESTAMP`/`DATE` 不经过驱动的
   `parseTime`，原样以字符串返回，不做时区换算。
+- **PostgreSQL 时间按声明类型成形**：pgx 把 `date`/`timestamp`/`timestamptz` 交给 mink
+  时是 `time.Time`，所以按类型输出：`date` → `YYYY-MM-DD`；无时区的 `timestamp` →
+  `YYYY-MM-DDTHH:MM:SS[.fraction]`，不加 `Z`；`timestamptz` → RFC3339Nano，保留值自身
+  的偏移。pgx 的 stdlib 适配会把 `timestamptz` 解码到进程本地时区（瞬时不改变），所以
+  偏移通常是客户端本地偏移。SQLite 的 `DATE`/`TIMESTAMP` 列也按这两个布局输出。
+- **PostgreSQL 数值不过 `float64`**：`numeric`/`decimal` 以服务器文本发送，`NaN`、
+  `Infinity`、`-Infinity` 与高精度小数都原样输出；`money` 同样是服务器原文（受
+  `lc_monetary` 影响，可能是 `$1,234.56` 这种形式）。若驱动把 `pgtype.Numeric` 作为
+  值交上来，走它的 `driver.Valuer` 文本，不经过浮点。
+- **PostgreSQL 数组是文本**：`int4[]`、`text[]` 等按 `{1,2,3}` 输出，不转成 Go 切片
+  再编码；`json`/`jsonb` 按服务器发来的原文输出，不解析、不重排；`uuid`、`inet`、
+  `cidr`、`macaddr` 是原文字符串；`bytea` 走 Base64 并在 `cols` 第三项标 `base64`。
 - **二进制列输出 Base64**，并把编码写进 `cols` 的第三项：`["blob_col", "BLOB", "base64"]`。
-  `BLOB`/`BINARY`/`BIT` 都算二进制；非二进制列第三项是空串。
+  `BLOB`/`BINARY`/`BIT`/`BYTEA` 都算二进制；非二进制列第三项是空串。
 - **列是三元组** `[name, declared_type, encoding]`，`declared_type` 取自驱动的
   `DatabaseTypeName()`；驱动没给类型时（例如 SQLite 表达式列）按第一个值嗅探成
   `INTEGER`/`REAL`/`TEXT`/`BLOB`，不会留空或写成 `unknown`。
@@ -315,7 +351,7 @@ conn, err := mink.Open(ctx, mink.Spec{
 
 ## 明确不做
 
-- PostgreSQL / ClickHouse / DuckDB 等非 MySQL 协议的驱动。驱动扩展点已经就位，
+- ClickHouse / DuckDB 等其它协议的驱动。驱动扩展点已经就位，
   新增驱动的步骤见 [AGENTS.md](AGENTS.md) 的 checklist。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
@@ -336,6 +372,7 @@ go test ./...
 
 ```sh
 MINK_TEST_MYSQL_DSN='app:secret@tcp(127.0.0.1:3306)/app?tls=skip-verify' go test ./driver/mysql -count=1
+MINK_TEST_PG_DSN='postgres://app:secret@127.0.0.1:5432/app?sslmode=disable' go test ./driver/pg -count=1
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。

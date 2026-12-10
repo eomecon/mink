@@ -29,6 +29,7 @@ go test ./...
 | root package `mink` | 库本体：`Open` / `Conn.Exec` / `Conn.Close`，语句分类、按序执行、首错即停、值规范化与列类型/编码判定 |
 | `driver/sqlite` | 只做注册与 DSN 拼装，`init()` 注册 `sqlite` / `sqlite3` |
 | `driver/mysql` | MySQL 协议驱动的注册与 DSN 拼装（parseTime / interpolateParams / charset / TLS），服务 mysql、mariadb、tidb 等别名 |
+| `driver/pg` | PostgreSQL 协议驱动的注册与连接配置（pgx stdlib、sslmode 映射、固定 libpq 凭据来源），服务 postgres、cockroachdb、yugabytedb 等别名 |
 | `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、连接参数校验、密码环境变量解析 |
 | `internal/output` | 输出契约：信封结构、JSON 编码、错误码 |
 | `internal/cli` | cobra 命令树、flag 校验、把库结果交给 output |
@@ -63,7 +64,8 @@ go test ./...
   结果状态用 `Outcome*` 常量，避免散落的字符串字面量。
 - CLI 里一条命令一个文件/一个构造函数，构造函数叫 `xxxCmd()`；用法字符串提成
   `usageXxx` 常量，错误信息里复用，保证“报错时给出的用法”和 help 里一致。
-- 值规范化只有一个入口：`mink.NormalizeValue`；列类型名与编码只由
+- 值规范化只有一个入口：`mink.NormalizeColumnValue`（不知道声明类型时用
+  `mink.NormalizeValue`，它等价于声明类型为空）；列类型名与编码只由
   `mink.ColumnTypeName` / `mink.ColumnEncoding` 决定。不要在命令层或驱动层再做一次
   类型转换。
 - 测试函数名描述行为（`TestStopsAtFirstErrorAndSkipsRest`），不用 `Test1` 之类的编号。
@@ -74,22 +76,31 @@ go test ./...
 
 1. **注册**：新建 `driver/<engine>/<engine>.go`，在 `init()` 里调用
    `mink.Register(mink.Driver{Type: ..., Open: open})`。`Open` 只负责把 `mink.Spec`
-   变成 DSN 并 `sql.Open`，然后 `SetMaxOpenConns(1)`，和两个现有驱动保持一致。
-2. **DSN 与类型映射**：DSN 构造、TLS 映射、非法组合报错都留在 `driver/<engine>`；
-   通用代码只认 `mink.Spec` 的字段和 `mink.TLS*` 常量。驱动必须拒绝自己表达不了的
-   TLS 模式，不许静默降级。
+   变成驱动配置并打开一个句柄，然后 `SetMaxOpenConns(1)`。MySQL 用 `sql.Open`；
+   PostgreSQL 用 `pgx.ParseConfig` + `stdlib.OpenDB(*cfg)`，避免二次解析和二次读环境。
+2. **DSN / 配置与 TLS 映射**：连接串构造、TLS 映射、非法组合报错都留在
+   `driver/<engine>`；通用代码只认 `mink.Spec` 的字段和 `mink.TLS*` 常量。驱动必须
+   拒绝自己表达不了的 TLS 模式，不许静默降级。PostgreSQL 的 `skip-verify` 只能映射成
+   `sslmode=require`（加密、不校验证书），并应把 `sslrootcert`/`sslcert`/`sslkey`/
+   `passfile` 显式置空，防止本机 libpq 环境或 `~/.pgpass` 改变信任链。
 3. **类型目录**：在 `internal/datasource` 的 `types` 表里加条目（名字、驱动、
-   `Kind`、默认端口）。默认端口只写在这里，不写进驱动；同协议别名指向同一个驱动。
-4. **类型保真**：驱动的 `DatabaseTypeName()` 是否给出可用的类型名；二进制类型要加进
-   `values.go` 的 `isBinaryType`，新增 Go 返回值类型要补 `NormalizeValue` 和
-   `ColumnTypeName` 的嗅探分支。输出契约（信封字段、`version`、`--full/--preview`、
-   `skipped`、`a#2`、Base64 标记）不许改。
+   `Kind`、默认端口），按名字排序。默认端口只写在这里，不写进驱动；同协议别名指向
+   同一个驱动。
+4. **类型保真**：先确认 `Rows.ColumnTypes()` 的 `DatabaseTypeName()` 在驱动的
+   database/sql 适配层给出什么名字（pgx stdlib 对已知 OID 给大写类型名，未知 OID 给
+   数字）。二进制类型要加进 `values.go` 的 `isBinaryType`（PostgreSQL 是 `BYTEA`）。
+   值可能是 `time.Time`、`[]byte`、字符串或 `driver.Valuer`：按声明类型成形的日期/
+   时间格式化放进 root package 的 `NormalizeColumnValue`，普通数值/文本保持
+   `NormalizeValue` 的行为；不要把引擎分支写进 `values.go`。输出契约（信封字段、
+   `version`、`--full/--preview`、`skipped`、`a#2`、Base64 标记）不许改。
 5. **CLI**：`datasource add` 的 `--type` 帮助由类型目录自动生成，无需手写；如果新驱动
    需要新 flag，先问能否用 `--property` 表达。凭证仍然只走 `--password-env`，永远
    不加 `--password`。
-6. **测试**：DSN / TLS 表驱动测试 + 类型编码表驱动测试 + 缺凭证的信封测试；真实
-   服务器只放 gated 集成测试（环境变量未设置时 `t.Skip`）。
-7. **文档**：README 的支持矩阵、凭证说明与“明确不做”清单；AGENTS 的分层表与本
+6. **测试**：驱动配置 / DSN / TLS 表驱动测试 + 值编码表驱动测试（可用驱动的类型库
+   直接解码，如 `pgtype.Map`）+ 缺凭证的信封测试 + 更新类型目录、`mink version`、
+   `datasource add --help` 这三处断言；真实服务器只放 gated 集成测试（环境变量
+   `MINK_TEST_<ENGINE>_DSN` 未设置时 `t.Skip`）。
+7. **文档**：README 的支持矩阵、TLS 说明与“明确不做”清单；AGENTS 的分层表与本
    checklist；CHANGELOG 加一条。`go build ./...`、`go vet ./...`、
    `go test ./... -count=1`、`gofmt -l .` 全绿才算完成。
 

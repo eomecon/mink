@@ -13,6 +13,7 @@ import (
 	// The test binary registers the real drivers. Production registration is
 	// the entry point's job (cmd/mink); internal/cli itself imports no driver.
 	_ "github.com/eomecon/mink/driver/mysql"
+	_ "github.com/eomecon/mink/driver/pg"
 	_ "github.com/eomecon/mink/driver/sqlite"
 )
 
@@ -266,7 +267,7 @@ func TestVersion(t *testing.T) {
 		t.Errorf("data = %v", data)
 	}
 	drivers := data["drivers"].([]any)
-	want := []string{"mysql", "sqlite", "sqlite3"}
+	want := []string{"mysql", "postgres", "sqlite", "sqlite3"}
 	if len(drivers) != len(want) {
 		t.Fatalf("drivers = %v, want %v", drivers, want)
 	}
@@ -397,6 +398,49 @@ func TestDatasourceAddValidationEnvelopes(t *testing.T) {
 	}
 }
 
+// TestPostgresMissingCredential pins the PostgreSQL path: a record may be
+// stored without a username or password environment variable, but connecting
+// stops at missing_credential before any network access.
+func TestPostgresMissingCredential(t *testing.T) {
+	home := t.TempDir()
+	code, stdout, _ := run(t, home, "datasource", "add", "--name", "pg", "--type", "postgres", "--host", "127.0.0.1")
+	if code != 0 {
+		t.Fatalf("add exit = %d\n%s", code, stdout)
+	}
+	ds := envelope(t, stdout)["data"].(map[string]any)["datasource"].(map[string]any)
+	if ds["port"].(float64) != 5432 || ds["tls"] != "disable" {
+		t.Errorf("defaults = %v", ds)
+	}
+	code, stdout, _ = run(t, home, "sql", "execute", "--datasource", "pg", "--command", "select 1")
+	if code != 1 {
+		t.Fatalf("execute exit = %d, want 1\n%s", code, stdout)
+	}
+	errObj := envelope(t, stdout)["error"].(map[string]any)
+	if errObj["code"] != "missing_credential" {
+		t.Errorf("code = %v, want missing_credential", errObj["code"])
+	}
+	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "password-env") {
+		t.Errorf("message = %q, want it to point at --password-env", msg)
+	}
+}
+
+// TestDatasourceAddRejectsTLSModeNotInCatalog keeps a PostgreSQL sslmode name
+// out of --tls: require is the driver's mapping, not a mink mode.
+func TestDatasourceAddRejectsTLSModeNotInCatalog(t *testing.T) {
+	code, stdout, _ := run(t, t.TempDir(), "datasource", "add", "--name", "pg", "--type", "postgres",
+		"--host", "127.0.0.1", "--tls", "require")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1\n%s", code, stdout)
+	}
+	errObj := envelope(t, stdout)["error"].(map[string]any)
+	if errObj["code"] != "invalid_argument" {
+		t.Errorf("code = %v, want invalid_argument", errObj["code"])
+	}
+	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "disable, skip-verify, preferred, verify-full") {
+		t.Errorf("message = %q, want the accepted modes", msg)
+	}
+}
+
 // TestDatasourceAddHelpListsTypes keeps discovery honest: the type values and
 // their default ports must be visible without reading the source.
 func TestDatasourceAddHelpListsTypes(t *testing.T) {
@@ -407,6 +451,9 @@ func TestDatasourceAddHelpListsTypes(t *testing.T) {
 	for _, want := range []string{
 		"mysql (3306)", "mariadb (3306)", "tidb (4000)", "greatsql (3306)",
 		"starrocks (9030)", "doris (9030)", "oceanbase (2881)", "sqlite (file)",
+		"postgres (5432)", "postgresql (5432)", "pgsql (5432)",
+		"cockroach (5432)", "cockroachdb (5432)", "crdb (5432)",
+		"yugabyte (5433)", "yugabytedb (5433)", "yb (5433)",
 		"--password-env", "--tls", "disable, skip-verify, preferred, verify-full",
 	} {
 		if !strings.Contains(stdout, want) {
