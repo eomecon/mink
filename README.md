@@ -12,8 +12,38 @@ stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，
 
 ## 安装
 
+### 一键安装（Linux / macOS）
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh
+```
+
+脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
+（不可写时退回 `~/.local/bin`）。固定版本或换目录：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.0.1
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | MINK_INSTALL_DIR=$HOME/bin sh
+```
+
+`MINK_BASE_URL` 可以指向镜像（需同时给 `MINK_VERSION`），脚本只认
+`mink_<version>_<os>_<arch>.tar.gz` 和 `checksums.txt` 两个文件名。
+
+### 发布制品
+
+| 平台 | 文件 |
+| --- | --- |
+| Linux x86-64 | `mink_0.0.1_linux_amd64.tar.gz` |
+| Linux arm64 | `mink_0.0.1_linux_arm64.tar.gz` |
+| macOS Apple silicon | `mink_0.0.1_darwin_arm64.tar.gz` |
+| macOS Intel | `mink_0.0.1_darwin_amd64.tar.gz` |
+
+压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
+编译，不需要 cgo，也没有运行时依赖。
+
+### 从源码
+
 需要 Go 1.27 或更高（`go.mod` 的 `go` 指令是下限，`modernc.org/sqlite` 自身要求 1.26）。
-SQLite 是纯 Go 编译，不需要 cgo，也不需要本地数据库服务。
 
 ```sh
 go build -o bin/mink ./cmd/mink   # 本地构建
@@ -233,3 +263,19 @@ go test ./...
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。
+
+## 发布
+
+版本号只有一个来源：`mink.go` 的 `mink.Version`，tag 是 `v` + 版本号。
+
+1. 改 `mink.Version`，在 [CHANGELOG.md](CHANGELOG.md) 顶部补一条。
+2. `git tag v0.0.1 && git push origin main --tags`。
+3. [`.github/workflows/release.yml`](.github/workflows/release.yml) 校验 tag 与
+   `mink.Version` 一致，跑 `go vet` / `go test`，交叉编译 linux/darwin × amd64/arm64，
+   生成 `checksums.txt`，用 `gh release create` 建 release。
+
+tag 和版本号对不上时 workflow 直接失败，不会产出名字与内容不一致的制品。
+
+## 许可
+
+[MIT](LICENSE)
