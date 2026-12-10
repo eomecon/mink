@@ -160,7 +160,7 @@ A credential may carry only a username (omit the password input), which keeps
 }
 
 func (a *App) credentialListCmd() *cobra.Command {
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:     "list",
 		Short:   "List credentials without secrets",
 		Example: `  mink credential list`,
@@ -181,13 +181,11 @@ func (a *App) credentialListCmd() *cobra.Command {
 			return a.emit(output.Success(data))
 		},
 	}
-	cmd.Flags().Bool("json", true, "JSON is the only output format; accepted so scripts can pass --json")
-	return cmd
 }
 
 func (a *App) credentialShowCmd() *cobra.Command {
 	const use = "show"
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:     use + " <name|id>",
 		Short:   "Show one credential's metadata",
 		Example: `  mink credential show prod-app`,
@@ -206,8 +204,6 @@ func (a *App) credentialShowCmd() *cobra.Command {
 			return a.emit(output.Success(map[string]any{"credential": toCredentialOutput(entry)}))
 		},
 	}
-	cmd.Flags().Bool("json", true, "JSON is the only output format; accepted so scripts can pass --json")
-	return cmd
 }
 
 func (a *App) credentialSetDefaultCmd() *cobra.Command {
