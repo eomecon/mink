@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 修复 `--ssh <alias>` 的端口被存储默认值覆盖：`datasource add` 不再把未指定的
+  `port` 写成 22（0 即“未指定”，`omitempty` 不落字段），连接时先取 alias 的 Port，
+  再由解析兜底成 22；显式 `--ssh-port` 仍覆盖 alias。`show` 对未指定端口也不再显示。
+
 - SSH 隧道：数据源增加 `ssh` 块（`alias`、`host`、`port`、`user`、`identity_file`、
   `passphrase_env`、`auth`、`host_key_check`、`proxy_jump`），`datasources.json` 升到
   `version: 4`；`version: 1/2/3` 记录仍原样读取。`--ssh <alias>` 复用 `~/.ssh/config`

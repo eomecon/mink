@@ -62,6 +62,10 @@ const sshDialTimeout = 15 * time.Second
 // IdentityFile and ProxyJump are read from it and the explicit fields override
 // them one by one. Without an alias the ssh config file is never read.
 //
+// A zero port and empty strings mean "not specified": the alias and then the
+// resolver supply the default. A caller that fills in storage from this struct
+// must keep them zero so the alias's values are not shadowed.
+//
 // PassphraseEnv names the environment variable holding the key passphrase or
 // the password. The CLI resolves it into Secret; a record never stores the
 // value.
@@ -310,7 +314,8 @@ func classifyHandshake(err error) string {
 
 // resolveSSH turns the record and, when an alias is set, the user's ssh config
 // into concrete endpoints. The alias is the base; explicit fields override one
-// by one.
+// by one. Only an unspecified value (zero port, empty string) falls back to the
+// config, so a stored default can never shadow the alias.
 func resolveSSH(s SSH) (sshEndpoint, []sshEndpoint, error) {
 	home, err := sshHome(s)
 	if err != nil {
