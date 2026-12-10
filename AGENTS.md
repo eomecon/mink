@@ -27,9 +27,9 @@ go test ./...
 | 位置 | 职责 |
 | --- | --- |
 | root package `mink` | 库本体：`Open` / `Conn.Exec` / `Conn.Close`，语句分类、按序执行、首错即停、值规范化与列类型/编码判定 |
-| `driver/sqlite` | 只做注册与 DSN 拼装，`init()` 注册 `sqlite` / `sqlite3` |
+| `driver/sqlite` | 只做注册（`TimeHintUTC`）与 DSN 拼装，`init()` 注册 `sqlite` / `sqlite3` |
 | `driver/mysql` | MySQL 协议驱动的注册与 DSN 拼装（parseTime / interpolateParams / charset / TLS），服务 mysql、mariadb、tidb 等别名 |
-| `driver/pg` | PostgreSQL 协议驱动的注册与连接配置（pgx stdlib、sslmode 映射、固定 libpq 凭据来源），服务 postgres、cockroachdb、yugabytedb 等别名 |
+| `driver/pg` | PostgreSQL 协议驱动的注册（`TimeHintDeclared`）与连接配置（pgx stdlib、sslmode 映射、固定 libpq 凭据来源），服务 postgres、cockroachdb、yugabytedb 等别名 |
 | `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、连接参数校验、密码环境变量解析 |
 | `internal/output` | 输出契约：信封结构、JSON 编码、错误码 |
 | `internal/cli` | cobra 命令树、flag 校验、把库结果交给 output |
@@ -89,10 +89,13 @@ go test ./...
 4. **类型保真**：先确认 `Rows.ColumnTypes()` 的 `DatabaseTypeName()` 在驱动的
    database/sql 适配层给出什么名字（pgx stdlib 对已知 OID 给大写类型名，未知 OID 给
    数字）。二进制类型要加进 `values.go` 的 `isBinaryType`（PostgreSQL 是 `BYTEA`）。
-   值可能是 `time.Time`、`[]byte`、字符串或 `driver.Valuer`：按声明类型成形的日期/
-   时间格式化放进 root package 的 `NormalizeColumnValue`，普通数值/文本保持
-   `NormalizeValue` 的行为；不要把引擎分支写进 `values.go`。输出契约（信封字段、
-   `version`、`--full/--preview`、`skipped`、`a#2`、Base64 标记）不许改。
+   值可能是 `time.Time`、`[]byte`、字符串或 `driver.Valuer`：日期/时间的成形方式由
+   驱动在 `Register` 时声明的 `TimeHint` 决定——列类型可信的库用 `TimeHintDeclared`
+   （PostgreSQL 的 DATE/TIMESTAMP/TIMESTAMPTZ 分开成形），不强制列类型的库用
+   `TimeHintUTC`（SQLite 一律输出带 `Z` 的 UTC 瞬时）。具体格式化放进 root package 的
+   `NormalizeColumnValue`，普通数值/文本保持 `NormalizeValue` 的行为；不要把引擎分支
+   写进 `values.go`。输出契约（信封字段、`version`、`--full/--preview`、`skipped`、
+   `a#2`、Base64 标记）不许改。
 5. **CLI**：`datasource add` 的 `--type` 帮助由类型目录自动生成，无需手写；如果新驱动
    需要新 flag，先问能否用 `--property` 表达。凭证仍然只走 `--password-env`，永远
    不加 `--password`。

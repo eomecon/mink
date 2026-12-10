@@ -39,25 +39,25 @@ const (
 //
 // NormalizeValue treats every time.Time as an absolute instant and renders it
 // in UTC. Callers that know the declared column type use NormalizeColumnValue,
-// which can keep a date or a zoned timestamp in the shape its type implies.
+// which can keep a date or a zone-less timestamp in the shape its type implies.
 func NormalizeValue(v any, current string) (any, string) {
-	return NormalizeColumnValue(v, "", current)
+	return NormalizeColumnValue(v, "", TimeHintUTC, current)
 }
 
-// NormalizeColumnValue is NormalizeValue with the column's declared type
-// available. Drivers disagree about which Go types represent a column, and
-// PostgreSQL's stdlib adapter returns date, timestamp and timestamptz columns
-// as time.Time, so the declared name is what distinguishes a date from an
-// instant.
+// NormalizeColumnValue is NormalizeValue with the column's declared type and
+// the driver's TimeHint available. Drivers disagree about which Go types
+// represent a column: PostgreSQL's stdlib adapter returns date, timestamp and
+// timestamptz columns as time.Time, while a column type a database does not
+// enforce (SQLite) says nothing reliable about the value.
 //
-// Only the exact names are consulted. MySQL's DATETIME never reaches this
-// package as a time.Time, and an untyped expression column keeps the driver's
-// name empty, so both stay on the historical UTC rendering.
-func NormalizeColumnValue(v any, declaredType, current string) (any, string) {
-	return normalizeColumnValue(v, declaredType, current, 0)
+// The hint decides whether the declared type may shape a time.Time at all.
+// TimeHintUTC ignores the name: every time becomes an RFC3339Nano instant in
+// UTC, which is what SQLite needs and what MySQL always had.
+func NormalizeColumnValue(v any, declaredType string, hint TimeHint, current string) (any, string) {
+	return normalizeColumnValue(v, declaredType, hint, current, 0)
 }
 
-func normalizeColumnValue(v any, declaredType, current string, depth int) (any, string) {
+func normalizeColumnValue(v any, declaredType string, hint TimeHint, current string, depth int) (any, string) {
 	switch x := v.(type) {
 	case nil:
 		return nil, current
@@ -77,7 +77,7 @@ func normalizeColumnValue(v any, declaredType, current string, depth int) (any, 
 	case string:
 		return x, current
 	case time.Time:
-		return formatTime(x, declaredType), current
+		return formatTime(x, declaredType, hint), current
 	case driver.Valuer:
 		// Some drivers hand back a value type instead of a driver.Value.
 		// pgtype.Numeric is the important case: its Value() is the exact
@@ -85,7 +85,7 @@ func normalizeColumnValue(v any, declaredType, current string, depth int) (any, 
 		// passes through float64. Depth bounds a Valuer that returns itself.
 		if depth < 2 {
 			if value, ok := valuerValue(x); ok {
-				return normalizeColumnValue(value, declaredType, current, depth+1)
+				return normalizeColumnValue(value, declaredType, hint, current, depth+1)
 			}
 		}
 		return fmt.Sprint(x), current
@@ -94,20 +94,22 @@ func normalizeColumnValue(v any, declaredType, current string, depth int) (any, 
 	}
 }
 
-// formatTime renders a time.Time in the shape its declared type implies. The
-// offset of the value itself is preserved; no conversion to UTC or to the
-// process's local zone happens here.
-func formatTime(t time.Time, declaredType string) string {
-	switch strings.ToUpper(strings.TrimSpace(declaredType)) {
-	case "DATE":
-		return t.Format(dateLayout)
-	case "TIMESTAMP":
-		return t.Format(timestampLayout)
-	case "TIMESTAMPTZ":
-		return t.Format(time.RFC3339Nano)
-	default:
-		return t.UTC().Format(time.RFC3339Nano)
+// formatTime renders a time.Time in the shape the driver's hint allows.
+//
+// TimeHintUTC ignores the declared type and prints the instant in UTC. With
+// TimeHintDeclared, DATE keeps only the date and TIMESTAMP keeps the wall
+// clock with no zone suffix; every other type, TIMESTAMPTZ included, is an
+// instant and therefore ends in "Z".
+func formatTime(t time.Time, declaredType string, hint TimeHint) string {
+	if hint == TimeHintDeclared {
+		switch strings.ToUpper(strings.TrimSpace(declaredType)) {
+		case "DATE":
+			return t.Format(dateLayout)
+		case "TIMESTAMP":
+			return t.Format(timestampLayout)
+		}
 	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // valuerValue calls a driver.Valuer, guarding against a nil pointer receiver

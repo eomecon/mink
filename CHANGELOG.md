@@ -25,6 +25,10 @@
   RFC3339Nano；`bytea` 走 Base64；数组按 `{1,2,3}` 文本输出；`json`/`jsonb`、
   `uuid`、`inet`、`cidr`、`macaddr` 原文字符串。`mink.NormalizeColumnValue` 成为
   值规范化的入口，`NormalizeValue` 保持原有行为。
+- 修正时间成形：时间形状改由驱动注册时声明的 `TimeHint` 决定（PostgreSQL 用
+  `TimeHintDeclared`，SQLite 用 `TimeHintUTC`）。SQLite 的 `TIMESTAMP`/`DATETIME`
+  列不再吞掉 UTC 的 `Z`；PostgreSQL `timestamptz` 统一按 UTC 输出（`Z` 结尾），
+  瞬时不丢，服务器原始偏移不可恢复。MySQL 文本时间与整数输出未变。
 
 ## 0.0.1 - 2026-12-11
 

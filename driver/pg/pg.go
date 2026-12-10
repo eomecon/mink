@@ -31,7 +31,9 @@ import (
 const Type = "postgres"
 
 func init() {
-	mink.Register(mink.Driver{Type: Type, Open: open})
+	// PostgreSQL distinguishes a zone-less timestamp from a zoned instant, so
+	// the declared column type is a reliable time-shape hint.
+	mink.Register(mink.Driver{Type: Type, Open: open, TimeHint: mink.TimeHintDeclared})
 }
 
 // open creates the single connection used for one Exec run, so session state

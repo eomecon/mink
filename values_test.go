@@ -3,6 +3,10 @@ package mink_test
 import (
 	"database/sql/driver"
 	"encoding/base64"
+	"fmt"
+	"os"
+	osexec "os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,33 +50,97 @@ func TestNormalizeValue(t *testing.T) {
 	}
 }
 
-// TestNormalizeColumnValue pins the type-directed rendering. PostgreSQL hands
-// date, timestamp and timestamptz columns back as time.Time, so the declared
-// name decides the shape; a value with no declared type keeps the historical
-// UTC rendering.
+// TestNormalizeColumnValue pins the hint-driven rendering. PostgreSQL hands
+// date, timestamp and timestamptz columns back as time.Time and opts into
+// TimeHintDeclared, so the declared name shapes the value there. With
+// TimeHintUTC the name is ignored and every instant keeps its "Z", which is
+// what SQLite needs: its column types are not enforced.
 func TestNormalizeColumnValue(t *testing.T) {
 	plus8 := time.FixedZone("+08", 8*3600)
 	cases := []struct {
 		name     string
 		value    any
 		declared string
+		hint     mink.TimeHint
 		want     string
 	}{
-		{"date", time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), "DATE", "2024-01-02"},
-		{"timestamp", time.Date(2024, 1, 2, 3, 4, 5, 123456789, time.UTC), "TIMESTAMP", "2024-01-02T03:04:05.123456789"},
-		{"timestamptz plus8", time.Date(2024, 1, 2, 3, 4, 5, 0, plus8), "TIMESTAMPTZ", "2024-01-02T03:04:05+08:00"},
-		{"timestamptz utc", time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), "TIMESTAMPTZ", "2024-01-02T03:04:05Z"},
-		{"timestamptz nanos", time.Date(2024, 1, 2, 3, 4, 5, 123456789, plus8), "TIMESTAMPTZ", "2024-01-02T03:04:05.123456789+08:00"},
-		{"undeclared keeps utc", time.Date(2024, 1, 2, 3, 4, 5, 0, plus8), "", "2024-01-01T19:04:05Z"},
-		{"mysql text untouched", []byte("2024-01-02 03:04:05"), "DATETIME", "2024-01-02 03:04:05"},
+		{"date", time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), "DATE", mink.TimeHintDeclared, "2024-01-02"},
+		{"timestamp", time.Date(2024, 1, 2, 3, 4, 5, 123456789, time.UTC), "TIMESTAMP", mink.TimeHintDeclared, "2024-01-02T03:04:05.123456789"},
+		{"timestamptz plus8", time.Date(2024, 1, 2, 3, 4, 5, 0, plus8), "TIMESTAMPTZ", mink.TimeHintDeclared, "2024-01-01T19:04:05Z"},
+		{"timestamptz utc", time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), "TIMESTAMPTZ", mink.TimeHintDeclared, "2024-01-02T03:04:05Z"},
+		{"timestamptz nanos", time.Date(2024, 1, 2, 3, 4, 5, 123456789, plus8), "TIMESTAMPTZ", mink.TimeHintDeclared, "2024-01-01T19:04:05.123456789Z"},
+		{"sqlite timestamp ignores name", time.Date(2026, 12, 11, 5, 0, 0, 0, time.UTC), "TIMESTAMP", mink.TimeHintUTC, "2026-12-11T05:00:00Z"},
+		{"sqlite datetime ignores name", time.Date(2026, 12, 11, 5, 0, 0, 0, time.UTC), "DATETIME", mink.TimeHintUTC, "2026-12-11T05:00:00Z"},
+		{"sqlite date ignores name", time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC), "DATE", mink.TimeHintUTC, "2026-12-11T00:00:00Z"},
+		{"undeclared keeps utc", time.Date(2024, 1, 2, 3, 4, 5, 0, plus8), "", mink.TimeHintDeclared, "2024-01-01T19:04:05Z"},
+		{"mysql text untouched", []byte("2024-01-02 03:04:05"), "DATETIME", mink.TimeHintUTC, "2024-01-02 03:04:05"},
+		{"mysql timestamp text untouched", []byte("2024-01-02 03:04:05"), "TIMESTAMP", mink.TimeHintUTC, "2024-01-02 03:04:05"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, enc := mink.NormalizeColumnValue(tc.value, tc.declared, "")
+			got, enc := mink.NormalizeColumnValue(tc.value, tc.declared, tc.hint, "")
 			if got != tc.want || enc != "" {
-				t.Errorf("NormalizeColumnValue(%#v, %q) = %#v, %q; want %q, empty", tc.value, tc.declared, got, enc, tc.want)
+				t.Errorf("NormalizeColumnValue(%#v, %q, %v) = %#v, %q; want %q, empty", tc.value, tc.declared, tc.hint, got, enc, tc.want)
 			}
 		})
+	}
+}
+
+// TestInstantRendersSameInEveryLocation keeps one instant byte-identical no
+// matter which zone the value carries, so --full output can be hashed.
+func TestInstantRendersSameInEveryLocation(t *testing.T) {
+	instant := time.Date(2026, 12, 11, 5, 0, 0, 0, time.UTC)
+	const want = "2026-12-11T05:00:00Z"
+	locs := []*time.Location{
+		time.UTC,
+		time.FixedZone("+08", 8*3600),
+		time.FixedZone("-05", -5*3600),
+		time.Local,
+	}
+	for _, loc := range locs {
+		got, _ := mink.NormalizeColumnValue(instant.In(loc), "TIMESTAMPTZ", mink.TimeHintDeclared, "")
+		if got != want {
+			t.Errorf("location %v: got %#v, want %q", loc, got, want)
+		}
+	}
+}
+
+// TestTimestamptzBytesDoNotDependOnProcessTimezone re-runs the rendering in a
+// child test binary with TZ set to UTC and to Asia/Shanghai. time.Local is
+// fixed when a process starts, so this is the only way to prove the output
+// bytes do not follow the machine's zone.
+func TestTimestamptzBytesDoNotDependOnProcessTimezone(t *testing.T) {
+	if os.Getenv("MINK_TZ_RENDER_CHILD") == "1" {
+		// One instant, expressed in whatever zone this process uses.
+		instant := time.Date(2026, 12, 11, 5, 0, 0, 0, time.UTC).In(time.Local)
+		got, _ := mink.NormalizeColumnValue(instant, "TIMESTAMPTZ", mink.TimeHintDeclared, "")
+		fmt.Printf("MINK_RENDER=%s\n", got)
+		return
+	}
+
+	const want = "2026-12-11T05:00:00Z"
+	var first string
+	for _, zone := range []string{"UTC", "Asia/Shanghai"} {
+		cmd := osexec.Command(os.Args[0], "-test.run=^TestTimestamptzBytesDoNotDependOnProcessTimezone$")
+		cmd.Env = append(os.Environ(), "MINK_TZ_RENDER_CHILD=1", "TZ="+zone)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("TZ=%s child: %v\n%s", zone, err, out)
+		}
+		rendered := ""
+		for _, line := range strings.Split(string(out), "\n") {
+			if value, ok := strings.CutPrefix(line, "MINK_RENDER="); ok {
+				rendered = value
+			}
+		}
+		if rendered != want {
+			t.Errorf("TZ=%s: rendered %q, want %q", zone, rendered, want)
+		}
+		if first == "" {
+			first = rendered
+		} else if rendered != first {
+			t.Errorf("TZ=%s: rendered %q, first run %q", zone, rendered, first)
+		}
 	}
 }
 
@@ -85,13 +153,13 @@ func (f fakeValuer) Value() (driver.Value, error) { return f.text, nil }
 
 // TestNormalizeValuer covers drivers that hand back a driver.Valuer.
 func TestNormalizeValuer(t *testing.T) {
-	got, enc := mink.NormalizeColumnValue(fakeValuer{text: "0.12345678901234567890123456789"}, "NUMERIC", "")
+	got, enc := mink.NormalizeColumnValue(fakeValuer{text: "0.12345678901234567890123456789"}, "NUMERIC", mink.TimeHintDeclared, "")
 	if got != "0.12345678901234567890123456789" || enc != "" {
 		t.Errorf("valuer = %#v, %q", got, enc)
 	}
 
 	var nilValuer *fakeValuer
-	if got, enc := mink.NormalizeColumnValue(nilValuer, "NUMERIC", ""); got == nil || enc != "" {
+	if got, enc := mink.NormalizeColumnValue(nilValuer, "NUMERIC", mink.TimeHintDeclared, ""); got == nil || enc != "" {
 		t.Errorf("nil valuer = %#v, %q; want a rendered form, not a panic", got, enc)
 	}
 }

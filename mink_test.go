@@ -151,6 +151,35 @@ func TestNumbersComeBackAsStrings(t *testing.T) {
 	}
 }
 
+// TestSQLiteTimeColumnsKeepUTCDesignator is the regression guard for SQLite:
+// it does not enforce column types, so a TIMESTAMP or DATETIME declaration
+// must not strip the "Z" from an absolute instant.
+func TestSQLiteTimeColumnsKeepUTCDesignator(t *testing.T) {
+	conn := openMemory(t)
+	batch := exec(t, conn, mink.Opts{},
+		"create table e(ts timestamp, dt datetime)",
+		"insert into e values ('2026-12-11T05:00:00Z', '2026-12-11T05:00:00Z')",
+		"select ts, dt from e",
+	)
+	if !batch.Success {
+		t.Fatalf("success = false: %+v", batch.Results)
+	}
+	res := batch.Results[2]
+	if len(res.Rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(res.Rows))
+	}
+	for i, want := range []string{"2026-12-11T05:00:00Z", "2026-12-11T05:00:00Z"} {
+		if got := res.Rows[0][i]; got != want {
+			t.Errorf("column %d (%s) = %#v, want %q", i, res.Cols[i][0], got, want)
+		}
+	}
+	for i, want := range []string{"TIMESTAMP", "DATETIME"} {
+		if got := res.Cols[i][1]; got != want {
+			t.Errorf("column %d type = %q, want %q", i, got, want)
+		}
+	}
+}
+
 // TestDuplicateColumnNames keeps repeated names distinguishable.
 func TestDuplicateColumnNames(t *testing.T) {
 	conn := openMemory(t)

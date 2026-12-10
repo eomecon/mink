@@ -30,8 +30,11 @@ const (
 const sqliteDriverName = "sqlite"
 
 func init() {
-	mink.Register(mink.Driver{Type: Type, Open: open})
-	mink.Register(mink.Driver{Type: AliasType, Open: open})
+	// SQLite does not enforce column types, so a declared TIMESTAMP or
+	// DATETIME is only a hint: every time.Time is an absolute instant and is
+	// rendered in UTC with its "Z" designator.
+	mink.Register(mink.Driver{Type: Type, Open: open, TimeHint: mink.TimeHintUTC})
+	mink.Register(mink.Driver{Type: AliasType, Open: open, TimeHint: mink.TimeHintUTC})
 }
 
 // open creates the single connection used for one Exec run. Capping the pool at
