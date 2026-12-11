@@ -400,13 +400,36 @@ var returningRE = regexp.MustCompile(`(?i)\breturning\b`)
 func IsQuery(sqlText string) bool {
 	kw := firstKeyword(stripLeadingComments(sqlText))
 	switch kw {
-	case "select", "with", "values", "pragma", "explain", "table":
-		return true
-	case "insert", "update", "delete", "replace":
+	case "insert", "update", "delete", "replace", "merge":
+		// These are the statements that may carry a RETURNING clause, which turns
+		// them into a result set. Everything else is decided by writeKeywords.
 		return returningRE.MatchString(sqlText)
-	default:
-		return false
 	}
+	return !writeKeywords[kw]
+}
+
+// writeKeywords lists the leading keywords of statements that change data or
+// schema and therefore answer with an affected-row count instead of a result
+// set. The list is deliberately the *small* side: anything not listed is read
+// as a query, so SHOW, DESC, DESCRIBE, HELP, EXPLAIN, TABLE, CALL, EXECUTE and
+// engine-specific inspection statements keep their rows. A keyword missing here
+// costs an "affected" result that carries no rows — the reverse (listing a read
+// statement) silently throws the rows away, which is what happened to SHOW.
+var writeKeywords = map[string]bool{
+	"insert": true, "update": true, "delete": true, "replace": true, "merge": true,
+	"create": true, "drop": true, "alter": true, "truncate": true,
+	"grant": true, "revoke": true, "set": true, "reset": true,
+	"begin": true, "start": true, "commit": true, "rollback": true,
+	"savepoint": true, "release": true,
+	"analyze": true, "vacuum": true, "reindex": true, "cluster": true,
+	"refresh": true, "checkpoint": true, "optimize": true, "repair": true,
+	"flush": true, "purge": true, "kill": true, "shutdown": true,
+	"attach": true, "detach": true, "use": true,
+	"lock": true, "unlock": true, "comment": true,
+	"copy": true, "load": true, "import": true, "export": true,
+	"declare": true, "prepare": true, "deallocate": true, "discard": true,
+	"do": true, "reassign": true, "listen": true, "notify": true, "unlisten": true,
+	"install": true, "uninstall": true,
 }
 
 // stripLeadingComments removes whitespace and leading SQL comments so the first
