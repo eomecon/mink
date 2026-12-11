@@ -1,5 +1,25 @@
 # Changelog
 
+## 未发布
+
+- 新增 `mink update`：从 release 下载、核对 `checksums.txt`、原地替换二进制，旧版留成
+  `<名字>.bak-<旧版本>`（`--no-backup` 不留）。`--check` 只报告不写盘；`--version` /
+  `MINK_VERSION` 指定版本；`MINK_BASE_URL` 指向镜像（镜像必须显式给版本，因为没有
+  "latest" 跳转）。与 `scripts/install.sh` 共用同一套 release 布局，不新增依赖。
+- `mink update` 按 `X.Y.Z`（含 `-pre` 后缀）比较版本：latest 不比当前新时报
+  `up_to_date: true` 且不下载；`--version` 低于当前版本默认拒绝，需
+  `--allow-downgrade` 才装，结果新增 `downgrade` 字段。显式版本时 `latest` 填该版本，
+  不再留空。
+- `mink update` 增加体积上限：资产下载 64 MiB、解压出的单个文件 128 MiB，超限中止并
+  报出限值与实际字节数，临时文件随即删除。
+- `mink update` 保留符号链接：替换发生在链接指向的真实文件上，`installed` 报真实
+  路径，新增 `path` 字段报传入的链接路径（两者相同时省略）。
+- `mink update` 在替换前运行一次下载来的二进制，`version` 与目标版本不符则中止，坏包
+  不落地、不产生 `.bak`。release 源用非本机 `http://` 时向 stderr 打一行警告（stdout
+  仍是单个 JSON）；checksum 只防损坏与截断，不防发布源被攻破。
+- 新增错误码 `update_failed`：下载失败、校验不过、归档损坏、平台不支持（Windows 上
+  无法 rename 覆盖正在运行的 exe）统一用它，`--check` 不受影响。
+
 ## 0.1.1 - 2026-12-11
 
 修复 `SHOW` / `DESC` / `DESCRIBE` / `HELP` 拿不到结果集。输出信封、退出码语义、

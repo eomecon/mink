@@ -55,6 +55,10 @@ type App struct {
 	// given. Empty means the built-in terminal prompt, which refuses to read
 	// from a non-terminal so a pipe can never hang waiting for input.
 	PromptSecret func() (string, error)
+	// ExecutablePath is the binary `mink update` replaces. Empty means
+	// os.Executable; tests point it at a temporary file instead of the binary
+	// running the test.
+	ExecutablePath string
 }
 
 // New returns an App writing to stdout and stderr.
@@ -223,7 +227,7 @@ failure.`,
 		return usagef("%s", err.Error())
 	})
 
-	root.AddCommand(a.datasourceCmd(), a.credentialCmd(), a.sqlCmd(), a.versionCmd())
+	root.AddCommand(a.datasourceCmd(), a.credentialCmd(), a.sqlCmd(), a.updateCmd(), a.versionCmd())
 	return root
 }
 

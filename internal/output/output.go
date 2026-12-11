@@ -25,6 +25,7 @@ const (
 	CodeConnect           = "connect_failed"
 	CodeSSHTunnel         = mink.CodeSSHTunnelFailed
 	CodeStatement         = "statement_failed"
+	CodeUpdate            = "update_failed"
 	CodeInternal          = "internal"
 )
 
