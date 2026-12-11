@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布
+
+- 新增 `mink update`：从 release 下载、核对 `checksums.txt`、原地替换二进制，旧版留成
+  `<名字>.bak-<旧版本>`（`--no-backup` 不留）。`--check` 只报告不写盘；`--version` /
+  `MINK_VERSION` 指定版本；`MINK_BASE_URL` 指向镜像（镜像必须显式给版本，因为没有
+  "latest" 跳转）。与 `scripts/install.sh` 共用同一套 release 布局，不新增依赖。
+- 新增错误码 `update_failed`：下载失败、校验不过、归档损坏、平台不支持（Windows 上
+  无法 rename 覆盖正在运行的 exe）统一用它，`--check` 不受影响。
+
 ## 0.1.1 - 2026-12-11
 
 修复 `SHOW` / `DESC` / `DESCRIBE` / `HELP` 拿不到结果集。输出信封、退出码语义、

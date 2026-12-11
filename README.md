@@ -43,6 +43,25 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
 
+### 升级
+
+装好之后不必再跑脚本：`mink update` 会下载 release、核对 `checksums.txt`、把当前
+二进制换成新版，旧的留成 `<名字>.bak-<旧版本>`。
+
+```sh
+mink update --check      # 只看当前版本与最新版本，不下载不写盘
+mink update              # 升到最新
+mink update --version 0.1.1
+mink update --no-backup  # 不保留旧版
+```
+
+和 `scripts/install.sh` 认同一套布局：`MINK_BASE_URL` 指向镜像时必须同时给版本
+（镜像没有 "latest" 跳转），可以用 `--version` 或 `MINK_VERSION`。
+
+校验是硬门槛：`checksums.txt` 里没有该资产的行、或哈希对不上，都会中止，
+原文件一个字节都不动，临时文件也一并清掉。替换是「写同目录临时文件 → fsync →
+rename」，所以不会出现半截二进制。
+
 ### 从源码
 
 需要 Go 1.27 或更高（`go.mod` 的 `go` 指令是下限，`modernc.org/sqlite` 自身要求 1.26）。
