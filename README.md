@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 （不可写时退回 `~/.local/bin`）。固定版本或换目录：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.0.1
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.1.0
 curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | MINK_INSTALL_DIR=$HOME/bin sh
 ```
 
@@ -35,10 +35,10 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 
 | 平台 | 文件 |
 | --- | --- |
-| Linux x86-64 | `mink_0.0.1_linux_amd64.tar.gz` |
-| Linux arm64 | `mink_0.0.1_linux_arm64.tar.gz` |
-| macOS Apple silicon | `mink_0.0.1_darwin_arm64.tar.gz` |
-| macOS Intel | `mink_0.0.1_darwin_amd64.tar.gz` |
+| Linux x86-64 | `mink_0.1.0_linux_amd64.tar.gz` |
+| Linux arm64 | `mink_0.1.0_linux_arm64.tar.gz` |
+| macOS Apple silicon | `mink_0.1.0_darwin_arm64.tar.gz` |
+| macOS Intel | `mink_0.1.0_darwin_amd64.tar.gz` |
 
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
