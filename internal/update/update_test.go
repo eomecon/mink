@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -70,6 +71,17 @@ func (r *release) options(version string) Options {
 	return Options{BaseURL: r.server.URL, Platform: testPlatform, Version: version}
 }
 
+// versionScript is the staged binary almost every test installs: a shell
+// script that answers "version" the way mink does, so the pre-install probe
+// sees the expected release.
+func versionScript(version string) string {
+	return "#!/bin/sh\nprintf '%s' '{\"success\":true,\"data\":{\"name\":\"mink\",\"version\":\"" +
+		version + "\"}}'\n"
+}
+
+// testBinary is the released build in the common case.
+var testBinary = versionScript(testVersion)
+
 // tarball builds a release archive holding one binary with the given content.
 func tarball(t *testing.T, content string) []byte {
 	t.Helper()
@@ -91,6 +103,29 @@ func tarball(t *testing.T, content string) []byte {
 	return buf.Bytes()
 }
 
+// oversizedTarball declares a binary just over the entry limit without writing
+// its body: the extractor must reject it from the header alone, so the test
+// stays cheap.
+func oversizedTarball(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: "mink_" + testVersion + "_" + testPlatform + "/" + binaryName,
+		Mode: 0o755, Size: maxBinaryBytes + 1, Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatalf("write tar header: %v", err)
+	}
+	// Close reports the missing body, but the header is already in the stream,
+	// which is what the limit check reads.
+	_ = tw.Close()
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip: %v", err)
+	}
+	return buf.Bytes()
+}
+
 // checksums renders a checksums.txt naming asset with the hash of body.
 func checksums(t *testing.T, asset string, body []byte) string {
 	t.Helper()
@@ -108,8 +143,41 @@ func fakeBinary(t *testing.T, content string) string {
 	return path
 }
 
+func TestCompareVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.9.0", "0.10.0", -1},
+		{"0.10.0", "0.9.0", 1},
+		{"1.0.0-rc1", "1.0.0", -1},
+		{"1.0.0", "1.0.0-rc1", 1},
+		{"1.0.0", "1.0.0", 0},
+		{"v1.2.3", "1.2.3", 0},
+		{"1.0.0-rc.2", "1.0.0-rc.10", -1},
+		{"1.0.0-alpha", "1.0.0-beta", -1},
+		{"2.0.0", "1.99.99", 1},
+	}
+	for _, c := range cases {
+		got, ok := compareVersions(c.a, c.b)
+		if !ok {
+			t.Errorf("compareVersions(%q, %q) = unparsable", c.a, c.b)
+			continue
+		}
+		t.Logf("compareVersions(%q, %q) = %d", c.a, c.b, got)
+		if got != c.want {
+			t.Errorf("compareVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+	for _, pair := range [][2]string{{"dev", "1.0.0"}, {"1.0", "1.0.0"}, {"1.0.0-", "1.0.0"}} {
+		if _, ok := compareVersions(pair[0], pair[1]); ok {
+			t.Errorf("compareVersions(%q, %q) parsed, want unparsable", pair[0], pair[1])
+		}
+	}
+}
+
 func TestRunReplacesBinary(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, asset))
 	path := fakeBinary(t, "old-binary")
 
@@ -117,18 +185,22 @@ func TestRunReplacesBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if res.UpToDate || res.Checked {
-		t.Errorf("flags = up_to_date %v checked %v, want both false", res.UpToDate, res.Checked)
+	if res.UpToDate || res.Checked || res.Downgrade {
+		t.Errorf("flags = up_to_date %v checked %v downgrade %v, want all false",
+			res.UpToDate, res.Checked, res.Downgrade)
 	}
 	if res.Target != testVersion || res.Asset != testAsset || res.Installed != path {
 		t.Errorf("result = %+v", res)
+	}
+	if res.Path != "" {
+		t.Errorf("path = %q, want empty when the binary is not a symlink", res.Path)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read installed binary: %v", err)
 	}
-	if string(got) != "new-binary" {
-		t.Errorf("installed = %q, want %q", got, "new-binary")
+	if string(got) != testBinary {
+		t.Errorf("installed = %q, want %q", got, testBinary)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -153,7 +225,7 @@ func TestRunReplacesBinary(t *testing.T) {
 }
 
 func TestRunNoBackupDropsTheCopy(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, asset))
 	path := fakeBinary(t, "old-binary")
 
@@ -172,7 +244,7 @@ func TestRunNoBackupDropsTheCopy(t *testing.T) {
 }
 
 func TestRunRejectsChecksumMismatch(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, []byte("something else")))
 	path := fakeBinary(t, "old-binary")
 
@@ -184,7 +256,7 @@ func TestRunRejectsChecksumMismatch(t *testing.T) {
 }
 
 func TestRunRejectsMissingChecksumLine(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, "0000000000000000000000000000000000000000000000000000000000000000  mink_other_platform.tar.gz\n")
 	path := fakeBinary(t, "old-binary")
 
@@ -196,7 +268,7 @@ func TestRunRejectsMissingChecksumLine(t *testing.T) {
 }
 
 func TestRunUpToDateWritesNothing(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, asset))
 	path := fakeBinary(t, "old-binary")
 
@@ -213,8 +285,43 @@ func TestRunUpToDateWritesNothing(t *testing.T) {
 	assertUntouched(t, path, "old-binary")
 }
 
+func TestRunTreatsNewerCurrentAsUpToDate(t *testing.T) {
+	asset := tarball(t, testBinary)
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	res, err := Run(context.Background(), r.options(""), "10.0.0", path)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !res.UpToDate || res.Downgrade {
+		t.Errorf("flags = up_to_date %v downgrade %v, want up_to_date without a downgrade", res.UpToDate, res.Downgrade)
+	}
+	if r.served["asset"] != 0 || r.served["checksums"] != 0 {
+		t.Errorf("downloaded an older release: %v", r.served)
+	}
+	assertUntouched(t, path, "old-binary")
+}
+
+func TestRunCheckReportsUpToDate(t *testing.T) {
+	asset := tarball(t, testBinary)
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	opts := r.options("")
+	opts.Check = true
+	res, err := Run(context.Background(), opts, testVersion, path)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !res.UpToDate || !res.Checked || res.Installed != "" {
+		t.Errorf("result = %+v, want an up-to-date report", res)
+	}
+	assertUntouched(t, path, "old-binary")
+}
+
 func TestRunCheckWritesNothing(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, asset))
 	path := fakeBinary(t, "old-binary")
 	r.broken["asset"] = http.StatusInternalServerError
@@ -234,8 +341,52 @@ func TestRunCheckWritesNothing(t *testing.T) {
 	assertUntouched(t, path, "old-binary")
 }
 
+func TestRunRefusesDowngrade(t *testing.T) {
+	asset := tarball(t, testBinary)
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	_, err := Run(context.Background(), r.options(testVersion), "10.0.0", path)
+	if !errors.Is(err, ErrDowngrade) {
+		t.Fatalf("err = %v, want ErrDowngrade", err)
+	}
+	want := "refusing to downgrade from 10.0.0 to 9.9.9; pass --allow-downgrade"
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("message = %q, want it to carry %q", err, want)
+	}
+	if r.served["asset"] != 0 || r.served["checksums"] != 0 {
+		t.Errorf("a refused downgrade still downloaded: %v", r.served)
+	}
+	assertUntouched(t, path, "old-binary")
+}
+
+func TestRunAllowsDowngradeWhenAsked(t *testing.T) {
+	asset := tarball(t, testBinary)
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	opts := r.options(testVersion)
+	opts.AllowDowngrade = true
+	res, err := Run(context.Background(), opts, "10.0.0", path)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !res.Downgrade || res.UpToDate {
+		t.Errorf("flags = downgrade %v up_to_date %v, want a downgrade", res.Downgrade, res.UpToDate)
+	}
+	if res.Latest != testVersion {
+		t.Errorf("latest = %q, want the explicit target %q", res.Latest, testVersion)
+	}
+	if got, _ := os.ReadFile(path); string(got) != testBinary {
+		t.Errorf("installed = %q, want the older release", got)
+	}
+	if res.Backup != path+".bak-10.0.0" {
+		t.Errorf("backup = %q, want %q", res.Backup, path+".bak-10.0.0")
+	}
+}
+
 func TestRunReportsServerFailures(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, asset))
 	r.broken["checksums"] = http.StatusBadGateway
 	path := fakeBinary(t, "old-binary")
@@ -251,7 +402,7 @@ func TestRunReportsServerFailures(t *testing.T) {
 }
 
 func TestRunUsesExplicitVersion(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, asset))
 	r.latest = http.StatusNotFound // a mirror has no "latest" redirect
 	path := fakeBinary(t, "old-binary")
@@ -260,16 +411,16 @@ func TestRunUsesExplicitVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if res.Latest != "" {
-		t.Errorf("latest = %q, want empty when the version was given", res.Latest)
+	if res.Latest != testVersion {
+		t.Errorf("latest = %q, want the explicit target %q", res.Latest, testVersion)
 	}
-	if got, _ := os.ReadFile(path); string(got) != "new-binary" {
+	if got, _ := os.ReadFile(path); string(got) != testBinary {
 		t.Errorf("installed = %q, want the explicit version", got)
 	}
 }
 
 func TestRunRejectsMirrorWithoutVersion(t *testing.T) {
-	asset := tarball(t, "new-binary")
+	asset := tarball(t, testBinary)
 	r := newRelease(t, asset, checksums(t, testAsset, asset))
 	r.latest = http.StatusNotFound
 	path := fakeBinary(t, "old-binary")
@@ -289,6 +440,132 @@ func TestRunRejectsBrokenArchive(t *testing.T) {
 	_, err := Run(context.Background(), r.options(""), "1.0.0", path)
 	if err == nil {
 		t.Fatal("err = nil, want the unreadable archive to surface")
+	}
+	assertUntouched(t, path, "old-binary")
+}
+
+func TestRunRejectsOversizedAsset(t *testing.T) {
+	asset := bytes.Repeat([]byte("a"), maxAssetBytes+1)
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	_, err := Run(context.Background(), r.options(""), "1.0.0", path)
+	if err == nil {
+		t.Fatal("err = nil, want the oversized download to be refused")
+	}
+	for _, want := range []string{"67108864", "67108865"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message = %q, want it to carry %q", err, want)
+		}
+	}
+	assertUntouched(t, path, "old-binary")
+}
+
+func TestRunRejectsOversizedBinary(t *testing.T) {
+	asset := oversizedTarball(t)
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	_, err := Run(context.Background(), r.options(""), "1.0.0", path)
+	if err == nil {
+		t.Fatal("err = nil, want the oversized entry to be refused")
+	}
+	for _, want := range []string{"134217728", "134217729"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message = %q, want it to carry %q", err, want)
+		}
+	}
+	assertUntouched(t, path, "old-binary")
+}
+
+func TestRunKeepsSymlink(t *testing.T) {
+	asset := tarball(t, testBinary)
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+
+	dir := t.TempDir()
+	real := filepath.Join(dir, "mink-1.0.0")
+	if err := os.WriteFile(real, []byte("old-binary"), 0o755); err != nil {
+		t.Fatalf("write real binary: %v", err)
+	}
+	// EvalSymlinks rewrites /var to /private/var on macOS, which is what the
+	// package reports as the replaced file.
+	realPath, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatalf("resolve real binary: %v", err)
+	}
+	link := filepath.Join(dir, "mink")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	res, err := Run(context.Background(), r.options(""), "1.0.0", link)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("lstat link: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s is no longer a symlink (mode %v)", link, info.Mode())
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("readlink: %v", err)
+	}
+	if target != real {
+		t.Errorf("link points at %q, want %q", target, real)
+	}
+	if got, _ := os.ReadFile(real); string(got) != testBinary {
+		t.Errorf("real binary = %q, want the release", got)
+	}
+	if got, _ := os.ReadFile(link); string(got) != testBinary {
+		t.Errorf("binary through the link = %q, want the release", got)
+	}
+	if res.Installed != realPath {
+		t.Errorf("installed = %q, want the real file %q", res.Installed, realPath)
+	}
+	if res.Path != link {
+		t.Errorf("path = %q, want the given link %q", res.Path, link)
+	}
+	if res.Backup != realPath+".bak-1.0.0" {
+		t.Errorf("backup = %q, want %q", res.Backup, realPath+".bak-1.0.0")
+	}
+	if leftovers := stagingLeftovers(t, dir); len(leftovers) > 0 {
+		t.Errorf("staging files left behind: %v", leftovers)
+	}
+}
+
+func TestRunRejectsMismatchedStagedVersion(t *testing.T) {
+	asset := tarball(t, versionScript("8.8.8"))
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	_, err := Run(context.Background(), r.options(""), "1.0.0", path)
+	if err == nil {
+		t.Fatal("err = nil, want the version mismatch to abort the install")
+	}
+	want := `reports version "8.8.8", want 9.9.9`
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("message = %q, want it to carry %q", err, want)
+	}
+	assertUntouched(t, path, "old-binary")
+	if _, statErr := os.Stat(path + ".bak-1.0.0"); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("a refused package still produced a backup: %v", statErr)
+	}
+}
+
+func TestRunRejectsUnrunnableStagedBinary(t *testing.T) {
+	asset := tarball(t, "this is not an executable")
+	r := newRelease(t, asset, checksums(t, testAsset, asset))
+	path := fakeBinary(t, "old-binary")
+
+	_, err := Run(context.Background(), r.options(""), "1.0.0", path)
+	if err == nil {
+		t.Fatal("err = nil, want the unrunnable staged binary to abort the install")
+	}
+	if !strings.Contains(err.Error(), "run staged binary") {
+		t.Errorf("message = %q, want it to name the failing probe", err)
 	}
 	assertUntouched(t, path, "old-binary")
 }

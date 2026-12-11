@@ -52,15 +52,32 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 mink update --check      # 只看当前版本与最新版本，不下载不写盘
 mink update              # 升到最新
 mink update --version 0.1.1
+mink update --version 0.0.9 --allow-downgrade  # 降级要显式同意
 mink update --no-backup  # 不保留旧版
 ```
 
 和 `scripts/install.sh` 认同一套布局：`MINK_BASE_URL` 指向镜像时必须同时给版本
 （镜像没有 "latest" 跳转），可以用 `--version` 或 `MINK_VERSION`。
 
+版本按 `X.Y.Z` 比较，带 `-rc1` 这类预发布后缀时低于同号正式版（`1.0.0-rc1 <
+1.0.0`），数字段按数值比较（`0.10.0 > 0.9.0`）。不带 `--version` 时，latest 不比
+当前版本新就报 `up_to_date: true` 并直接返回，不下载；`--version` 低于当前版本
+默认拒绝（`refusing to downgrade ...; pass --allow-downgrade`），加
+`--allow-downgrade` 才会装，结果里 `downgrade: true`。
+
 校验是硬门槛：`checksums.txt` 里没有该资产的行、或哈希对不上，都会中止，
 原文件一个字节都不动，临时文件也一并清掉。替换是「写同目录临时文件 → fsync →
-rename」，所以不会出现半截二进制。
+rename」，所以不会出现半截二进制。压缩包下载上限 64 MiB，解压出的单个文件上限
+128 MiB，超限同样中止并报出限值与实际字节数。
+
+替换前会先运行一次下载来的二进制，`version` 报出的版本与目标不一致就中止：坏包
+不会落地，也不会留下 `.bak`。目标若是符号链接（Homebrew、`~/.local/bin` 的 shim），
+替换发生在链接指向的真实文件上，链接本身保留；结果里 `installed` 是真实路径，另
+有 `path` 给出传入的那个链接路径（两者相同时省略）。
+
+`--base-url` / `MINK_BASE_URL` 用 `http://` 且不是本机时，stderr 会打一行警告：
+`checksums.txt` 与资产同源，明文下两者可以被一起替换。checksum 只防下载损坏与
+截断，不防发布源本身被攻破。旧的 `<名字>.bak-<版本>` 会一直累积，需要手工清理。
 
 ### 从源码
 
