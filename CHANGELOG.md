@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 - 2026-12-11
+
+MySQL、PostgreSQL、ClickHouse 三个网络驱动，加密凭据库与默认回落，SSH 跳板机隧道。
+`datasources.json` 升到 `version: 4`，`version: 1/2/3` 仍原样读取；输出信封与退出码
+语义未变（`version: 1`、`a#2` 去重、`success` 即退出码）。
+
+- 新驱动：`mysql`（含 mariadb/tidb/greatsql/starrocks/doris/oceanbase）、`postgres`
+  （含 cockroachdb/yugabytedb）、`clickhouse`；默认端口属于数据源层，不进驱动。
+- 凭据：`credential add|list|show|set-default|remove|rename|test|import-env`，
+  AES-256-GCM 存在 `~/.mink/credentials.json`，主密钥 `~/.mink/key`（`MINK_MASTER_KEY`
+  可覆盖）；五档解析优先级 `--credential` > 数据源 `credential` > `password_env` >
+  默认凭据 > `missing_credential`。这一版不接系统钥匙串、不做 TUI。
+- 错误码新增 `credential_locked`、`credential_in_use`、`ssh_tunnel_failed`。
 
 - 修复 `--ssh <alias>` 的端口被存储默认值覆盖：`datasource add` 不再把未指定的
   `port` 写成 22（0 即“未指定”，`omitempty` 不落字段），连接时先取 alias 的 Port，
