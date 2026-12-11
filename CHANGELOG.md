@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1 - 2026-12-11
+
+修复 `SHOW` / `DESC` / `DESCRIBE` / `HELP` 拿不到结果集。输出信封、退出码语义、
+`datasources.json` 的版本与格式都没变。
+
+- **语句分类改成按「写」的一侧判定**：`IsQuery` 原先只把 `select/with/values/pragma/
+  explain/table` 当查询，`SHOW`、`DESC`、`DESCRIBE`、`HELP` 落进默认分支被判成写语句，
+  于是走 `Exec`，而 `Exec` 天然丢弃结果集——CLI 因此对 `show databases` 回
+  `{"outcome":"affected","count":0,"cols":[],"rows":[]}`，服务端其实发了 5 行。
+  现在只有 `writeKeywords` 里的关键字按写语句处理，其余一律按查询；
+  `insert/update/delete/replace/merge` 仍按是否带 `RETURNING` 判定。
+- 新增 gated 集成测试 `TestIntegrationShowKeepsRows`（`MINK_TEST_MYSQL_DSN` 未设置时
+  `t.Skip`，`go test ./...` 不依赖外部服务）；`TestIsQuery` 从 10 条扩到 30 条。
+
 ## 0.1.0 - 2026-12-11
 
 MySQL、PostgreSQL、ClickHouse 三个网络驱动，加密凭据库与默认回落，SSH 跳板机隧道。
