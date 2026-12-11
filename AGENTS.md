@@ -190,3 +190,6 @@ go test ./...
 - 只改本仓库工作区内的文件，不碰其它项目目录，不碰主 checkout。
 - 不 `git push`；需要留痕就本地 commit。
 - 新增行为先加测试：`go test ./...` 红了就不算完成。
+- 发版说明只来自 `CHANGELOG.md` 的 `## <版本>` 段落（`scripts/release-notes.sh` 提取，
+  workflow 用 `--notes-file`）；不要用 `--generate-notes` 兜底，段落缺失就让 workflow
+  失败，不发没有正文的 release。
