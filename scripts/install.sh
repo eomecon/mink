@@ -1,11 +1,16 @@
 #!/bin/sh
-# Install the mink CLI from its GitHub releases.
+# Install the mink CLI from GitHub or Gitee releases.
 #
 #   curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.0.1
+#   curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo gitee
+#
+# Arguments:
+#   --repo <name>     download source: github (default) or gitee
+#   <version>         release to install, e.g. v0.0.1 (default: the latest release)
 #
 # Environment variables:
-#   MINK_VERSION      release to install, e.g. v0.0.1 (default: the latest release)
+#   MINK_VERSION      release to install (overrides positional argument)
 #   MINK_INSTALL_DIR  directory for the binary (default: /usr/local/bin when
 #                     writable, otherwise ~/.local/bin)
 #   MINK_BASE_URL     mirror root that serves mink_<version>_<os>_<arch>.tar.gz
@@ -16,20 +21,74 @@
 # written to the install directory. Only one file is installed: the binary.
 set -eu
 
-repo=${MINK_REPO:-eomecon/mink}
-version=${MINK_VERSION:-}
+# Parse arguments
+repo_name=""
+version=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo)
+            [ $# -ge 2 ] || { echo "error: --repo requires an argument" >&2; exit 1; }
+            repo_name="$2"
+            shift 2
+            ;;
+        --repo=*)
+            repo_name="${1#--repo=}"
+            shift
+            ;;
+        -*)
+            echo "error: unknown option: $1" >&2
+            exit 1
+            ;;
+        *)
+            version="$1"
+            shift
+            ;;
+    esac
+done
+
+# Apply environment overrides
+version=${MINK_VERSION:-$version}
 base=${MINK_BASE_URL:-}
 install_dir=${MINK_INSTALL_DIR:-}
+owner_repo=${MINK_REPO:-eomecon/mink}
 
 die() {
-	printf 'mink: %s\n' "$*" >&2
-	exit 1
+    printf 'mink: %s\n' "$*" >&2
+    exit 1
 }
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
-if [ $# -gt 0 ]; then
-	[ -n "$version" ] || version=$1
+
+# Interactive repo selection if not specified
+if [ -z "$repo_name" ]; then
+    if [ -t 0 ]; then
+        printf 'Select download source:\n'
+        printf '  1) github (default)\n'
+        printf '  2) gitee (China mirror)\n'
+        printf 'Choice [1]: '
+        read -r choice
+        case "$choice" in
+            2|gitee) repo_name="gitee" ;;
+            *) repo_name="github" ;;
+        esac
+    else
+        repo_name="github"
+    fi
 fi
+
+# Set base URL based on repo name
+case "$repo_name" in
+    github)
+        [ -z "$base" ] || true
+        ;;
+    gitee)
+        owner_repo="eomecon/mink"
+        # Gitee base URL will be set after version is known
+        ;;
+    *)
+        die "unknown repo: $repo_name (expected: github or gitee)"
+        ;;
+esac
 
 case $(uname -s) in
 Darwin) os=darwin ;;
@@ -44,11 +103,18 @@ arm64 | aarch64) arch=arm64 ;;
 esac
 
 if [ -z "$version" ]; then
-	[ -z "$base" ] || die "MINK_BASE_URL needs MINK_VERSION"
-	# The /releases/latest redirect carries the tag, so finding the newest
-	# release costs no API call and cannot hit a rate limit.
-	version=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest" | sed -n 's#.*/tag/##p')
-	[ -n "$version" ] || die "no release found for $repo; pass a version, e.g. sh -s -- v0.0.1"
+    [ -z "$base" ] || die "MINK_BASE_URL needs MINK_VERSION"
+    # Find latest release
+    case "$repo_name" in
+        github)
+            version=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$owner_repo/releases/latest" | sed -n 's#.*/tag/##p')
+            ;;
+        gitee)
+            # Gitee doesn't have /releases/latest, use API
+            version=$(curl -fsSL "https://gitee.com/api/v5/repos/$owner_repo/releases/latest" | sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p')
+            ;;
+    esac
+    [ -n "$version" ] || die "no release found for $owner_repo; pass a version, e.g. sh -s -- v0.0.1"
 fi
 
 version=${version#v}
@@ -58,29 +124,40 @@ case $version in
 *) die "invalid version: $version" ;;
 esac
 
-[ -n "$base" ] || base="https://github.com/$repo/releases/download/v$version"
+# Set final base URL if not already set
+if [ -z "$base" ]; then
+    case "$repo_name" in
+        github)
+            base="https://github.com/$owner_repo/releases/download/v$version"
+            ;;
+        gitee)
+            base="https://gitee.com/$owner_repo/releases/download/v$version"
+            ;;
+    esac
+fi
+
 tarball="mink_${version}_${os}_${arch}.tar.gz"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mink-install.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
-printf 'Downloading %s\n' "$tarball"
+printf 'Downloading %s from %s\n' "$tarball" "$repo_name"
 curl -fsSL --retry 3 -o "$tmp/$tarball" "$base/$tarball" || die "download failed: $base/$tarball"
 curl -fsSL --retry 3 -o "$tmp/checksums.txt" "$base/checksums.txt" || die "download failed: $base/checksums.txt"
 
 if command -v sha256sum >/dev/null 2>&1; then
-	sum="sha256sum"
+    sum="sha256sum"
 elif command -v shasum >/dev/null 2>&1; then
-	sum="shasum -a 256"
+    sum="shasum -a 256"
 else
-	sum=""
+    sum=""
 fi
 if [ -n "$sum" ]; then
-	line=$(grep " $tarball\$" "$tmp/checksums.txt" || true)
-	[ -n "$line" ] || die "checksums.txt has no entry for $tarball"
-	(cd "$tmp" && printf '%s\n' "$line" | $sum -c - >/dev/null) || die "checksum mismatch for $tarball"
+    line=$(grep " $tarball\$" "$tmp/checksums.txt" || true)
+    [ -n "$line" ] || die "checksums.txt has no entry for $tarball"
+    (cd "$tmp" && printf '%s\n' "$line" | $sum -c - >/dev/null) || die "checksum mismatch for $tarball"
 else
-	printf 'mink: warning: no sha256 tool found, skipping checksum verification\n' >&2
+    printf 'mink: warning: no sha256 tool found, skipping checksum verification\n' >&2
 fi
 
 tar -xzf "$tmp/$tarball" -C "$tmp" || die "cannot extract $tarball"
@@ -88,27 +165,27 @@ binary="$tmp/mink_${version}_${os}_${arch}/mink"
 [ -f "$binary" ] || die "$tarball does not contain the mink binary"
 
 if [ -z "$install_dir" ]; then
-	if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
-		install_dir=/usr/local/bin
-	else
-		install_dir=$HOME/.local/bin
-	fi
+    if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+        install_dir=/usr/local/bin
+    else
+        install_dir=$HOME/.local/bin
+    fi
 fi
 mkdir -p "$install_dir" || die "cannot create $install_dir"
 
 if command -v install >/dev/null 2>&1; then
-	install -m 0755 "$binary" "$install_dir/mink" || die "cannot write $install_dir/mink"
+    install -m 0755 "$binary" "$install_dir/mink" || die "cannot write $install_dir/mink"
 else
-	cp "$binary" "$install_dir/mink" || die "cannot write $install_dir/mink"
-	chmod 0755 "$install_dir/mink" || die "cannot chmod $install_dir/mink"
+    cp "$binary" "$install_dir/mink" || die "cannot write $install_dir/mink"
+    chmod 0755 "$install_dir/mink" || die "cannot chmod $install_dir/mink"
 fi
 
 case :$PATH: in
 *:$install_dir:*) ;;
 *)
-	# The line above is meant to be pasted, so $PATH has to stay literal.
-	# shellcheck disable=SC2016
-	printf 'Add %s to PATH:\n  export PATH="%s:$PATH"\n' "$install_dir" "$install_dir"
-	;;
+    # The line above is meant to be pasted, so $PATH has to stay literal.
+    # shellcheck disable=SC2016
+    printf 'Add %s to PATH:\n  export PATH="%s:$PATH"\n' "$install_dir" "$install_dir"
+    ;;
 esac
 printf 'Installed mink %s to %s/mink\n' "$version" "$install_dir"

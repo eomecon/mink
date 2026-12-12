@@ -24,11 +24,21 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 ```
 
 脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
-（不可写时退回 `~/.local/bin`）。固定版本或换目录：
+（不可写时退回 `~/.local/bin`）。交互式运行时会提示选择下载源（GitHub 或 Gitee）；管道
+输入时默认 GitHub。
+
+指定下载源或版本：
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo gitee
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo github v0.3.1
 curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.3.1
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | MINK_INSTALL_DIR=$HOME/bin sh
+```
+
+环境变量：
+
+```sh
+MINK_INSTALL_DIR=$HOME/bin sh <(curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh)
 ```
 
 `MINK_BASE_URL` 可以指向镜像（需同时给 `MINK_VERSION`），脚本只认
@@ -46,12 +56,11 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
 
-国内镜像在 [Gitee](https://gitee.com/eomecon/mink/releases) 上有同一批制品。装镜像版要
-同时给地址和版本：
+国内镜像在 [Gitee](https://gitee.com/eomecon/mink/releases) 上有同一批制品。装镜像版用
+`--repo gitee`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh \
-  | MINK_BASE_URL=https://gitee.com/eomecon/mink/releases/download MINK_VERSION=v0.3.1 sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo gitee
 ```
 
 ### 升级
