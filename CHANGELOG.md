@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.3.0 - 2026-12-12
 
 - 新增 SQL Server 驱动 `driver/mssql`（`github.com/microsoft/go-mssqldb` v1.12.0，TDS 协议）：
   类型目录加 `mssql`（默认端口 1433）与别名 `sqlserver`；Azure SQL 走同一协议，用

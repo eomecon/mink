@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 （不可写时退回 `~/.local/bin`）。固定版本或换目录：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.2.0
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.3.0
 curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | MINK_INSTALL_DIR=$HOME/bin sh
 ```
 
@@ -36,10 +36,10 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 
 | 平台 | 文件 |
 | --- | --- |
-| Linux x86-64 | `mink_0.2.0_linux_amd64.tar.gz` |
-| Linux arm64 | `mink_0.2.0_linux_arm64.tar.gz` |
-| macOS Apple silicon | `mink_0.2.0_darwin_arm64.tar.gz` |
-| macOS Intel | `mink_0.2.0_darwin_amd64.tar.gz` |
+| Linux x86-64 | `mink_0.3.0_linux_amd64.tar.gz` |
+| Linux arm64 | `mink_0.3.0_linux_arm64.tar.gz` |
+| macOS Apple silicon | `mink_0.3.0_darwin_arm64.tar.gz` |
+| macOS Intel | `mink_0.3.0_darwin_amd64.tar.gz` |
 
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 ```sh
 mink update --check      # 只看当前版本与最新版本，不下载不写盘
 mink update              # 升到最新
-mink update --version 0.2.0
+mink update --version 0.3.0
 mink update --version 0.0.9 --allow-downgrade  # 降级要显式同意
 mink update --no-backup  # 不保留旧版
 ```
@@ -825,8 +825,8 @@ SHA-256），最后 `gh release create --notes-file`。
 本地预览正文（不需要 dist 也能跑，只列安装命令并提示制品由 CI 生成）：
 
 ```sh
-scripts/release-notes.sh 0.2.0            # 用 dist/
-scripts/release-notes.sh 0.2.0 some/dir   # 指定制品目录
+scripts/release-notes.sh 0.3.0            # 用 dist/
+scripts/release-notes.sh 0.3.0 some/dir   # 指定制品目录
 ```
 
 ## 许可
