@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.3.1 - 2026-12-12
 
 - 修复 SQL Server 的语句分类：`BEGIN ... END` 块（含 `BEGIN TRY`）不再被当成写语句，
   `INSERT`/`UPDATE`/`DELETE`/`MERGE` 的 `OUTPUT` 子句按 `RETURNING` 处理，结果集不再丢弃。
