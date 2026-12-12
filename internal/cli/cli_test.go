@@ -16,6 +16,7 @@ import (
 	_ "github.com/eomecon/mink/driver/mssql"
 	_ "github.com/eomecon/mink/driver/mysql"
 	_ "github.com/eomecon/mink/driver/pg"
+	_ "github.com/eomecon/mink/driver/redis"
 	_ "github.com/eomecon/mink/driver/sqlite"
 	_ "github.com/eomecon/mink/driver/surrealdb"
 	_ "github.com/eomecon/mink/driver/trino"
@@ -271,7 +272,7 @@ func TestVersion(t *testing.T) {
 		t.Errorf("data = %v", data)
 	}
 	drivers := data["drivers"].([]any)
-	want := []string{"clickhouse", "mssql", "mysql", "postgres", "sqlite", "sqlite3", "surrealdb", "trino"}
+	want := []string{"clickhouse", "mssql", "mysql", "postgres", "redis", "sqlite", "sqlite3", "surrealdb", "trino"}
 	if len(drivers) != len(want) {
 		t.Fatalf("drivers = %v, want %v", drivers, want)
 	}
@@ -514,6 +515,7 @@ func TestDatasourceAddHelpListsTypes(t *testing.T) {
 		"cockroach (5432)", "cockroachdb (5432)", "crdb (5432)",
 		"yugabyte (5433)", "yugabytedb (5433)", "yb (5433)",
 		"surrealdb (8000)", "ns/db",
+		"redis (6379)",
 		"timescaledb (5432)", "greenplum (5432)", "gaussdb (8000)", "hologres (80)",
 		"pgvector (5432)", "redshift (5439)", "questdb (8812)", "polardb-pg (5432)",
 		"databend (3307)", "singlestore (3306)", "vitess (15306)", "polardb (3306)",

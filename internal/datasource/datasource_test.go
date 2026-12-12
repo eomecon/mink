@@ -159,6 +159,7 @@ func TestTypeCatalog(t *testing.T) {
 		{"pgvector", "postgres", 5432, datasource.KindNetwork},
 		{"redshift", "postgres", 5439, datasource.KindNetwork},
 		{"questdb", "postgres", 8812, datasource.KindNetwork},
+		{"redis", "redis", 6379, datasource.KindNetwork},
 		{"polardb-pg", "postgres", 5432, datasource.KindNetwork},
 		{"databend", "mysql", 3307, datasource.KindNetwork},
 		{"singlestore", "mysql", 3306, datasource.KindNetwork},
@@ -185,7 +186,7 @@ func TestTypeCatalog(t *testing.T) {
 		t.Errorf("TypeNames = %v, want %d entries", names, len(cases))
 	}
 	help := datasource.TypeHelp()
-	for _, want := range []string{"clickhouse (9000)", "mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "postgres (5432)", "cockroachdb (5432)", "yugabytedb (5433)", "sqlite (file)", "surrealdb (8000)", "mssql (1433)", "sqlserver (1433)", "trino (8080)"} {
+	for _, want := range []string{"clickhouse (9000)", "mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "postgres (5432)", "cockroachdb (5432)", "yugabytedb (5433)", "sqlite (file)", "surrealdb (8000)", "mssql (1433)", "sqlserver (1433)", "trino (8080)", "redis (6379)"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("TypeHelp = %q, missing %q", help, want)
 		}

@@ -53,13 +53,16 @@ const (
 // driver. DefaultPort exists only for network types: default ports are data
 // source metadata, not driver knowledge. TLSModes restricts the generic TLS
 // modes when a driver cannot express one of them; an empty list means every
-// mink.TLSModes entry is accepted.
+// mink.TLSModes entry is accepted. AllowAnonymous marks a type whose server may
+// accept unauthenticated connections (Redis): with no credential configured,
+// resolution yields an empty password instead of missing_credential.
 type Type struct {
-	Name        string
-	Driver      string
-	Kind        Kind
-	DefaultPort int
-	TLSModes    []string
+	Name           string
+	Driver         string
+	Kind           Kind
+	DefaultPort    int
+	TLSModes       []string
+	AllowAnonymous bool
 }
 
 // types is the accepted type catalogue, sorted by name.
@@ -86,6 +89,9 @@ var types = []Type{
 	{Name: "postgres", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
 	{Name: "postgresql", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
 	{Name: "questdb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 8812},
+	{Name: "redis", Driver: "redis", Kind: KindNetwork, DefaultPort: 6379,
+		TLSModes:       []string{mink.TLSDisable, mink.TLSSkipVerify, mink.TLSVerifyFull},
+		AllowAnonymous: true},
 	{Name: "redshift", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5439},
 	{Name: "singlestore", Driver: "mysql", Kind: KindNetwork, DefaultPort: 3306},
 	{Name: "sqlite", Driver: "sqlite", Kind: KindFile},

@@ -111,7 +111,17 @@ func (a *App) openSpec(ds datasource.Spec, credentialRef string) (mink.Spec, err
 			DataSource:           ds.Name,
 		}, a.lookupEnv)
 		if err != nil {
-			return mink.Spec{}, err
+			// A type whose server may accept anonymous connections (Redis) with
+			// nothing configured at all resolves to an empty password instead of
+			// missing_credential. A configured-but-broken reference or unset
+			// password_env still fails, so configuration errors never silently
+			// become anonymous access.
+			var missing *credential.MissingError
+			if typ.AllowAnonymous && errors.As(err, &missing) && missing.Ref == "" && missing.Env == "" {
+				resolved = credential.Resolved{}
+			} else {
+				return mink.Spec{}, err
+			}
 		}
 		spec.Password = resolved.Password
 		if spec.Username == "" {
