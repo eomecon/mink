@@ -143,13 +143,20 @@ func TestRedisStatementOutcomes(t *testing.T) {
 		t.Errorf("STRLEN rows = %v", counter["rows"])
 	}
 
-	// LRANGE: array type, one row per element.
+	// LRANGE: homogeneous string list → "string" column, one row per element,
+	// values unquoted (no JSON encoding).
 	lrange := results[2].(map[string]any)
-	if lrange["cols"].([]any)[0].([]any)[1] != "array" {
-		t.Errorf("LRANGE cols = %v", lrange["cols"])
+	if lrange["cols"].([]any)[0].([]any)[1] != "string" {
+		t.Errorf("LRANGE cols = %v, want string", lrange["cols"])
 	}
-	if len(lrange["rows"].([]any)) != 3 {
-		t.Errorf("LRANGE rows = %v, want 3", lrange["rows"])
+	lrows := lrange["rows"].([]any)
+	if len(lrows) != 3 {
+		t.Fatalf("LRANGE rows = %v, want 3", lrows)
+	}
+	for i, want := range []string{"a", "b", "c"} {
+		if got := lrows[i].([]any)[0]; got != want {
+			t.Errorf("LRANGE row %d = %#v, want %q (unquoted)", i, got, want)
+		}
 	}
 
 	// HGETALL: one row, one column per hash key.

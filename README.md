@@ -231,9 +231,12 @@ Redis 的 TLS 三档，`preferred` 被拒绝：
 `db`、`username` 等）报 `controlled by mink`，别的键报 `not supported`。
 
 Redis 命令结果按返回的 Go 值形状封装：字符串 → 一列 `value`（`string`）；整数 → 一列
-`value`（`integer`）；列表/集合 → 一列 `value`（`array`），每个元素一行；哈希（`HGETALL`
-这类）→ 每个键一列、一行；`nil`（如 `GET` 不存在的键）→ 一列 `value`（`null`），值
-`null`。列表里的哈希、哈希里的列表等嵌套值输出紧凑 JSON 文本并在 `cols` 第三项标 `json`。
+`value`（`integer`）；列表/集合 → 每个元素一行，列类型跟着元素走：全是字符串时是
+`string`、全是整数时是 `integer`（值按普通标量输出，不加 JSON 引号），混合元素或含嵌套
+（`[]any`/`map`，如 `JSON.GET`、`COMMAND INFO` 的模块返回）时是 `array` 并在 `cols` 第三
+项标 `json`，每个单元格输出紧凑 JSON 文本（嵌套值只编码一次，不会出现 `"\"a\""` 这种双重
+引号）；哈希（`HGETALL` 这类）→ 每个键一列、一行；`nil`（如 `GET` 不存在的键）→ 一列
+`value`（`null`），值 `null`。
 整数是 `int64`，直接输出；没有浮点数。字符串默认按 UTF-8 处理，Redis 的字符串可以是任意
 字节，需要二进制时用 `--property binary_keys=true` 打开 Base64 编码（`cols` 第三项标
 `base64`）。不支持事务、Pub/Sub、Streams、Lua 脚本里的长会话、连接复用：mink 一次调用
