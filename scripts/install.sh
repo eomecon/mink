@@ -59,24 +59,23 @@ die() {
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
 
-# Interactive repo selection if not specified
+# Auto-select fastest source by latency
 if [ -z "$repo_name" ]; then
-    if [ -t 0 ]; then
-        # Interactive terminal: prompt for choice
-        printf 'Select download source:\n'
-        printf '  1) github (default)\n'
-        printf '  2) gitee (China mirror)\n'
-        printf 'Choice [1]: '
-        read -r choice
-        case "$choice" in
-            2|gitee) repo_name="gitee" ;;
-            *) repo_name="github" ;;
-        esac
+    printf 'Testing latency between GitHub and Gitee...\n'
+    
+    # 获取耗时（秒），超时或失败则返回 999
+    gh_time=$(curl -o /dev/null -s -w '%{time_total}' --connect-timeout 2 --max-time 3 "https://github.com" 2>/dev/null || echo 999)
+    gt_time=$(curl -o /dev/null -s -w '%{time_total}' --connect-timeout 2 --max-time 3 "https://gitee.com" 2>/dev/null || echo 999)
+
+    # 使用 awk 比较浮点数大小（兼容 POSIX sh）
+    is_gt_faster=$(awk -v gh="$gh_time" -v gt="$gt_time" 'BEGIN { print (gt < gh) ? 1 : 0 }')
+
+    if [ "$is_gt_faster" -eq 1 ]; then
+        repo_name="gitee"
     else
-        # Non-interactive (piped): default to github, show hint
-        printf 'Using github (default). Use --repo gitee for China mirror.\n'
         repo_name="github"
     fi
+    printf 'Selected source: %s (GitHub: %ss, Gitee: %ss)\n' "$repo_name" "$gh_time" "$gt_time"
 fi
 
 # Set base URL based on repo name
