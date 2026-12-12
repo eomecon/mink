@@ -126,6 +126,11 @@ func normalizeColumnValue(v any, declaredType string, shape ValueShape, current 
 		return string(x), current
 	case string:
 		return x, current
+	case json.Number:
+		// A driver that decodes JSON with UseNumber hands numbers over as
+		// their exact source text. That is the only way a 64-bit integer and
+		// a decimal arrive without a float64 round trip.
+		return x.String(), current
 	case time.Time:
 		return formatTime(x, declaredType, shape), current
 	case driver.Valuer:

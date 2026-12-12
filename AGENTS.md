@@ -34,6 +34,7 @@ go test ./...
 | `driver/mysql` | MySQL 协议驱动的注册与 DSN 拼装（parseTime / interpolateParams / charset / TLS），服务 mysql、mariadb、tidb 等别名 |
 | `driver/pg` | PostgreSQL 协议驱动的注册（`TimeHintDeclared`）与连接配置（pgx stdlib、sslmode 映射、固定 libpq 凭据来源），服务 postgres、cockroachdb、yugabytedb 等别名 |
 | `driver/clickhouse` | ClickHouse 驱动的注册（`TimeHintUTC` + `DateTypes` + 嵌套类型判定）与连接配置（native / HTTP 协议切换、TLS 开关、settings 透传） |
+| `driver/surrealdb` | SurrealDB 驱动的注册（`QueryOnly` + `Probe` + 嵌套类型判定）与 HTTP `/sql` 端点实现（`database/sql` 的 `Connector`/`Conn`/`Rows`，用标准库 `net/http`，不引 SDK） |
 | `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、每类型可用的 TLS 模式、连接参数校验、密码环境变量解析 |
 | `internal/credential` | `~/.mink/credentials.json` 与 `~/.mink/key`：AES-256-GCM 加解密、AAD 绑定、主密钥解析（`MINK_MASTER_KEY` 优先）、默认凭据互斥、密码解析优先级；不 import `datasource`，调用方传中性的 `Resolve(Request)` |
 | `internal/output` | 输出契约：信封结构、JSON 编码、错误码 |
@@ -184,6 +185,14 @@ go test ./...
 7. **文档**：README 的支持矩阵、TLS 说明、`count` 语义、嵌套类型是 JSON 的决定与
    “明确不做”清单；AGENTS 的分层表与本 checklist；CHANGELOG 加一条。`go build ./...`、
    `go vet ./...`、`go test ./... -count=1`、`gofmt -l .` 全绿才算完成。
+8. **非 SQL 引擎**：如果引擎的语言没有 SQL 语义（SurrealQL、Cypher、GraphQL 这类），
+   按关键字猜分类必然猜错，驱动必须声明 `QueryOnly: true`，让 `Conn.execStmt` 一律走
+   查询路径、`outcome` 恒为 `rows`。同时声明 `Probe`（`datasource test` 用的探活语句，
+   因为 `select 1` 在它的语言里可能不合法）。如果引擎的响应不是 `database/sql` 能直接
+   表达的（例如 SurrealDB 的 schema-free 文档），驱动自己实现 `database/sql/driver` 的
+   `Connector`/`Conn`/`Rows`，让 `Open` 仍然返回 `*sql.DB`，从而不碰 `Conn.Exec` 的
+   其余部分。列与值的映射规则（并集列、JSON 嵌套、数值原文）写进 README 的输出契约，
+   不要改通用层的信封。
 
 ## 改动的边界
 

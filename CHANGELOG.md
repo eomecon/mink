@@ -2,6 +2,28 @@
 
 ## 未发布
 
+- 新增 SurrealDB 驱动：走 HTTP `/sql` 端点，用标准库 `net/http`，不引 SDK。`--database`
+  一次给 namespace 和 database 两段（`ns/db`，按第一个 `/` 切）；只给 `db` 时 namespace
+  用 SurrealDB 的默认值 `test`，也可以用 `--property ns=<ns>` 覆盖。`datasource test`
+  探活用 `RETURN 1`（SurrealQL 没有 `select 1`）。
+- 核心新增 `mink.Driver.QueryOnly` 与 `mink.Driver.Probe`：`QueryOnly` 让 `Conn.execStmt`
+  不再用 `IsQuery` 猜分类，一律走查询路径、`outcome` 恒为 `rows`；`Probe` 让
+  `datasource test` 用驱动自己的探活语句。`QueryOnly == false` 的现有分支一字未改。
+- SurrealDB 的列是并集：一条 SurrealQL 可能返回若干文档，文档字段逐行不同（schema-free），
+  列 = 所有返回对象的 key 并集，顺序按首次出现；某行缺这个 key 时值是 JSON `null`。列类型
+  名是粗粒度 JSON 形状标签（`object`/`array`/`number`/`string`/`boolean`），没有任何一行
+  能提供类型的列标 `any`。嵌套对象与数组输出紧凑 JSON，`cols` 第三项标 `json`。
+- SurrealDB 的数值是原文：驱动解码响应时用 `json.Decoder.UseNumber()`，`9223372036854775807`
+  与 `1.25` 都按字符串原样输出，不经过 `float64`。核心 `NormalizeColumnValueWithShape`
+  新增 `json.Number` case，其它驱动不受影响。
+- SurrealDB 的 TLS 只有开和关：`disable`（默认）→ `http://`；`skip-verify` → `https://`
+  但不校验证书（README 写明不安全）；`verify-full` → `https://` 并校验证书链与主机名；
+  `preferred` 没有等价语义，`datasource add` 会在保存前拒绝。
+- 新增 gated 集成测试 `TestIntegrationSurrealDB`（`MINK_TEST_SURREALDB_DSN` 未设置时
+  `t.Skip`）；`driver/surrealdb` 另有 17 条默认就跑的单元测试，用 `httptest.NewServer`
+  假服务端覆盖并集列、大整数与小数、嵌套 JSON、ERR、401、`RETURN 1` 标量、`INFO FOR DB`
+  与 `CREATE` 的 `QueryOnly` 证据、请求头、`--property ns=` 覆盖、匿名访问、隧道拨号、
+  preview 截断。
 - 新增 `mink update`：从 release 下载、核对 `checksums.txt`、原地替换二进制，旧版留成
   `<名字>.bak-<旧版本>`（`--no-backup` 不留）。`--check` 只报告不写盘；`--version` /
   `MINK_VERSION` 指定版本；`MINK_BASE_URL` 指向镜像（镜像必须显式给版本，因为没有
