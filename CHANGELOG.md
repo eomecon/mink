@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.2.0 - 2026-12-12
 
 - 新增 SurrealDB 驱动：走 HTTP `/sql` 端点，用标准库 `net/http`，不引 SDK。`--database`
   一次给 namespace 和 database 两段（`ns/db`，按第一个 `/` 切）；只给 `db` 时 namespace
