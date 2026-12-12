@@ -395,7 +395,7 @@ func columnName(raw string, seen map[string]int) string {
 	return name + "#" + strconv.Itoa(seen[name])
 }
 
-var returningRE = regexp.MustCompile(`(?i)\breturning\b`)
+var returningRE = regexp.MustCompile(`(?i)\b(returning|output)\b`)
 
 // IsQuery reports whether a statement is expected to produce a result set.
 //
@@ -406,9 +406,15 @@ func IsQuery(sqlText string) bool {
 	kw := firstKeyword(stripLeadingComments(sqlText))
 	switch kw {
 	case "insert", "update", "delete", "replace", "merge":
-		// These are the statements that may carry a RETURNING clause, which turns
-		// them into a result set. Everything else is decided by writeKeywords.
+		// These are the statements that may carry a RETURNING / OUTPUT clause,
+		// which turns them into a result set. Everything else is decided by
+		// writeKeywords.
 		return returningRE.MatchString(sqlText)
+	case "begin":
+		// BEGIN TRANSACTION / BEGIN TRAN is a write; BEGIN ... END is a block
+		// that may contain SELECT, so treat it as a query.
+		second := secondKeyword(sqlText)
+		return second != "transaction" && second != "tran"
 	}
 	return !writeKeywords[kw]
 }
@@ -473,4 +479,34 @@ func firstKeyword(s string) string {
 		break
 	}
 	return strings.ToLower(s[:end])
+}
+
+// secondKeyword returns the second keyword in lower case, skipping the first
+// keyword and any whitespace between them. Returns "" if there is no second
+// keyword.
+func secondKeyword(sqlText string) string {
+	s := stripLeadingComments(sqlText)
+	// Skip the first keyword.
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+			i++
+			continue
+		}
+		break
+	}
+	// Skip whitespace between keywords.
+	for i < len(s) {
+		c := s[i]
+		if c == ' ' || c == '	' || c == '\n' || c == '\r' {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(s) {
+		return ""
+	}
+	return firstKeyword(s[i:])
 }
