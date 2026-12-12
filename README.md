@@ -20,7 +20,7 @@ stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，
 ### 一键安装（Linux / macOS）
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh
+curl -fsSL https://eomecon.pages.dev/mink/install.sh | sh
 ```
 
 脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
@@ -30,15 +30,15 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 指定下载源或版本：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo gitee
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo github v0.3.1
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.3.1
+curl -fsSL https://eomecon.pages.dev/mink/install.sh | sh -s -- --repo gitee
+curl -fsSL https://eomecon.pages.dev/mink/install.sh | sh -s -- --repo github v0.3.1
+curl -fsSL https://eomecon.pages.dev/mink/install.sh | sh -s -- v0.3.1
 ```
 
 环境变量：
 
 ```sh
-MINK_INSTALL_DIR=$HOME/bin sh <(curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh)
+MINK_INSTALL_DIR=$HOME/bin sh <(curl -fsSL https://eomecon.pages.dev/mink/install.sh)
 ```
 
 `MINK_BASE_URL` 可以指向镜像（需同时给 `MINK_VERSION`），脚本只认
