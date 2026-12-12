@@ -238,8 +238,9 @@ func (a *App) datasourceAddCmd() *cobra.Command {
 
 File types (sqlite, sqlite3) need --path; relative paths are resolved to
 absolute ones so later runs from another directory still reach the same file.
-Network types (the MySQL and PostgreSQL protocol families, ClickHouse and
-document engines that answer per statement) need --host and take --port,
+Network types (the MySQL and PostgreSQL protocol families, SQL Server and
+Azure SQL, ClickHouse and document engines that answer per statement) need
+--host and take --port,
 --username, --credential, --password-env, --database, --tls, --ssh-* and
 --property. A namespaced engine writes both names into --database as ns/db.
 
