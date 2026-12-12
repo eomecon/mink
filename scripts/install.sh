@@ -59,23 +59,20 @@ die() {
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
 
-# Auto-select fastest source by latency
+# Auto-select source by geographic location
 if [ -z "$repo_name" ]; then
-    printf 'Testing latency between GitHub and Gitee...\n'
+    printf 'Detecting location...\n'
     
-    # 获取耗时（秒），超时或失败则返回 999
-    gh_time=$(curl -o /dev/null -s -w '%{time_total}' --connect-timeout 2 --max-time 3 "https://github.com" 2>/dev/null || echo 999)
-    gt_time=$(curl -o /dev/null -s -w '%{time_total}' --connect-timeout 2 --max-time 3 "https://gitee.com" 2>/dev/null || echo 999)
-
-    # 使用 awk 比较浮点数大小（兼容 POSIX sh）
-    is_gt_faster=$(awk -v gh="$gh_time" -v gt="$gt_time" 'BEGIN { print (gt < gh) ? 1 : 0 }')
-
-    if [ "$is_gt_faster" -eq 1 ]; then
+    # 获取出口 IP 信息，超时 3 秒
+    country=$(curl -s --max-time 3 https://ipinfo.io/country 2>/dev/null || echo "")
+    
+    if [ "$country" = "CN" ]; then
         repo_name="gitee"
+        printf 'Location: China, using Gitee mirror\n'
     else
         repo_name="github"
+        printf 'Location: %s, using GitHub\n' "${country:-unknown}"
     fi
-    printf 'Selected source: %s (GitHub: %ss, Gitee: %ss)\n' "$repo_name" "$gh_time" "$gt_time"
 fi
 
 # Set base URL based on repo name
