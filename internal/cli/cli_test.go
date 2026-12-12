@@ -13,6 +13,7 @@ import (
 	// The test binary registers the real drivers. Production registration is
 	// the entry point's job (cmd/mink); internal/cli itself imports no driver.
 	_ "github.com/eomecon/mink/driver/clickhouse"
+	_ "github.com/eomecon/mink/driver/mssql"
 	_ "github.com/eomecon/mink/driver/mysql"
 	_ "github.com/eomecon/mink/driver/pg"
 	_ "github.com/eomecon/mink/driver/sqlite"
@@ -269,7 +270,7 @@ func TestVersion(t *testing.T) {
 		t.Errorf("data = %v", data)
 	}
 	drivers := data["drivers"].([]any)
-	want := []string{"clickhouse", "mysql", "postgres", "sqlite", "sqlite3", "surrealdb"}
+	want := []string{"clickhouse", "mssql", "mysql", "postgres", "sqlite", "sqlite3", "surrealdb"}
 	if len(drivers) != len(want) {
 		t.Fatalf("drivers = %v, want %v", drivers, want)
 	}
@@ -505,6 +506,7 @@ func TestDatasourceAddHelpListsTypes(t *testing.T) {
 	}
 	for _, want := range []string{
 		"clickhouse (9000)",
+		"mssql (1433)", "sqlserver (1433)", "Azure SQL",
 		"mysql (3306)", "mariadb (3306)", "tidb (4000)", "greatsql (3306)",
 		"starrocks (9030)", "doris (9030)", "oceanbase (2881)", "sqlite (file)",
 		"postgres (5432)", "postgresql (5432)", "pgsql (5432)",

@@ -1,9 +1,9 @@
 # mink
 
 面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
-ClickHouse、SurrealDB，以及两个线协议家族：MySQL 协议（MySQL、MariaDB、TiDB、Databend、
-SingleStore 等）与 PostgreSQL 协议（PostgreSQL、CockroachDB、TimescaleDB、Redshift 等）。
-完整的类型列表与默认端口见[支持矩阵](#支持矩阵)。
+ClickHouse、SurrealDB、SQL Server（含 Azure SQL），以及两个线协议家族：MySQL 协议
+（MySQL、MariaDB、TiDB、Databend、SingleStore 等）与 PostgreSQL 协议（PostgreSQL、
+CockroachDB、TimescaleDB、Redshift 等）。完整的类型列表与默认端口见[支持矩阵](#支持矩阵)。
 
 mink 的消费者是 agent，不是人。所以 `--help` 和输出格式优先于人类手感：每次运行在
 stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，进程退出码等于
@@ -109,6 +109,8 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `singlestore` | `mysql` | 3306 | SingleStore；`mysql` 驱动的别名 |
 | `vitess` | `mysql` | 15306 | Vitess，连 vtgate 的 MySQL 协议端口；`mysql` 驱动的别名 |
 | `polardb` | `mysql` | 3306 | PolarDB MySQL 版；`mysql` 驱动的别名 |
+| `mssql` | `mssql` | 1433 | SQL Server 与 Azure SQL（TDS 协议）；只支持 SQL 认证 |
+| `sqlserver` | `mssql` | 1433 | `mssql` 的别名 |
 | `postgres` | `postgres` | 5432 | PostgreSQL |
 | `postgresql` | `postgres` | 5432 | `postgres` 的别名 |
 | `pgsql` | `postgres` | 5432 | `postgres` 的别名 |
@@ -135,6 +137,12 @@ go install github.com/eomecon/mink/cmd/mink@latest
 服务本身决定。GaussDB 默认的 SHA256 认证握手不属于 PostgreSQL 协议，`postgres` 驱动不会
 做这个握手；要连 GaussDB，按 openGauss 驱动文档的做法，把 `password_encryption_type`
 设为 0（md5）、`pg_hba.conf` 用 md5，再重设账号密码。这一条没有对着真实 GaussDB 实测。
+
+`mssql` 驱动走 TDS 协议，SQL Server 与 Azure SQL 都用它，不另设 Azure SQL / Synapse
+别名。它只支持 SQL 认证：`--username` 必填，且不能是 `DOMAIN\user` 这种 Windows 账号
+（连接前报错）。Azure SQL 上建于 master 的 SQL 登录名通常写作 `user@server`（数据库里的
+contained user 不用），直接给即可；Azure AD、访问令牌与 Windows 集成认证不做。这一条没有
+对着真实 Azure SQL 实测。
 
 凭证有两种来源：`--credential prod-app` 指向 `~/.mink/credentials.json` 里加密保存的
 凭据，或 `--password-env APP_DB_PASSWORD` 只存变量名、连接时读环境变量。密码本身
@@ -168,11 +176,35 @@ SurrealDB 走 HTTP：`disable`（默认）是 `http://`，`skip-verify` 是 `htt
 namespace。SurrealQL 里没有 `select 1`，所以 `datasource test` 探活用 `RETURN 1`。
 SSH 跳板机隧道同样适用：拨号地址走隧道，TLS 仍按真实主机名校验。
 
+SQL Server（TDS）的加密由 `--tls` 显式选择，四个模式都能表达，不依赖驱动的默认值
+（驱动对不写 `encrypt` 的连接串默认信任任意证书）：
+
+| `--tls` | 行为 |
+| --- | --- |
+| `disable` | 请求不加密；服务端强制加密时改为加密并校验证书（自签名证书会连接失败） |
+| `preferred` | 登录包加密（服务端支持 TLS 时），**不校验证书**；服务端要求全程加密时全程加密 |
+| `skip-verify` | 全程加密，**不校验证书**（**不安全**，只在信任的网络路径上用） |
+| `verify-full` | 全程加密，用系统根证书校验证书链与主机名（TLS 1.2 起） |
+
+`preferred` 和 MySQL、PostgreSQL 的 `preferred` 含义一致：防被动窃听，不防冒充服务端的
+中间人；要防中间人用 `verify-full`。服务端把连接路由到另一台主机（可用性组、Azure SQL
+重定向）时，`verify-full` 按路由后的主机名校验证书。TDS 8.0 的 `strict` 加密不暴露。
+SSH 隧道下拨号地址是 `127.0.0.1:<端口>`，证书仍按数据源的真实 `host` 校验。
+
+SQL Server 的 `--property` 只认四个键：`dial_timeout`（TCP 连接超时，Go duration，
+默认 15s）、`connection_timeout`（每次网络读写的超时，不是整条连接的总时长）、
+`app_name`（登录包里的应用名，默认 `mink`）与 `workstation_id`（登录包里的主机名，
+默认取本机主机名）。其余键一律报错：`encrypt`、`trustservercertificate`、`certificate`、
+`hostnameincertificate`、`host`、`port`、`user id`、`password`、`database`、`instance`、
+`columnencryption` 这类 TLS 与身份相关的键报 `controlled by mink`，别的键报
+`not supported`——`--property` 不能削弱 `--tls`。
+
 本机没有 Docker 也能开发：单元测试不连真实服务器；只有设置了 `MINK_TEST_MYSQL_DSN`
 时 `driver/mysql` 的集成测试才运行，只有设置了 `MINK_TEST_PG_DSN` 时 `driver/pg`
 的集成测试才运行，只有设置了 `MINK_TEST_CLICKHOUSE_DSN` 时 `driver/clickhouse` 的
 集成测试才运行，只有设置了 `MINK_TEST_SSH_TARGET` 时 SSH 隧道的 gated 集成测试才运行，
 只有设置了 `MINK_TEST_SURREALDB_DSN` 时 `driver/surrealdb` 的集成测试才运行，
+只有设置了 `MINK_TEST_MSSQL_DSN` 时 `driver/mssql` 的集成测试才运行，
 否则 `t.Skip`。隧道本身有一条默认就跑的进程内测试：测试进程里起一个最小 SSH 服务端
 （含 `direct-tcpip` 转发）和一个 echo 服务，走真实字节往返，不需要 Docker 或跳板机。
 
@@ -210,6 +242,11 @@ mink datasource add --name ch --type clickhouse --host 127.0.0.1 \
 export SURREAL_PASSWORD='...'
 mink datasource add --name surreal --type surrealdb --host 127.0.0.1 \
   --username root --password-env SURREAL_PASSWORD --database test/app
+
+# 1f. 保存一个 SQL Server 数据源；Azure SQL 同样用 --type mssql，用户名形如 user@server
+export MSSQL_PASSWORD='...'
+mink datasource add --name mssql --type mssql --host db.internal \
+  --username app --password-env MSSQL_PASSWORD --database app --tls verify-full
 
 # 2. 一次运行里按序建表、写入；出错就停，不重放
 mink sql execute --datasource local \
@@ -371,6 +408,36 @@ mink sql execute --datasource local --command 'select name, value from metrics'
   HTTP 5xx 与网络错误同样是 `connect_failed`——连库时会先发一条 `RETURN 1` 探活，认证和
   连通性在第一条语句之前就已经确认。语句自身的 `ERR` 仍是 `statement_failed`，message
   是服务端原文。
+- **SQL Server 的时间按类型成形**：`DATE` → `YYYY-MM-DD`；`TIME` → `HH:MM:SS[.frac]`，
+  没有日期，也不编造日期；`DATETIME2`、`DATETIME`、`SMALLDATETIME` 是无时区的挂钟时间，
+  输出 `YYYY-MM-DDTHH:MM:SS[.frac]`，**不加 `Z`**；`DATETIMEOFFSET` 带偏移，是瞬时，转成
+  UTC 输出（`Z` 结尾），和 PostgreSQL 的 `timestamptz` 一致，原始偏移不可恢复。驱动把
+  无时区值解码在 UTC，所以同一条记录在任何时区的机器上输出相同。小数位按服务端给的
+  精度保留，末尾的 0 不补（`datetime2(7)` 的 `.5` 就是 `.5`）。
+- **SQL Server 的数值不过 `float64`**：`DECIMAL`/`NUMERIC`、`MONEY`/`SMALLMONEY` 是服务端
+  的精确十进制文本（`money` 固定 4 位小数）；`TINYINT`…`BIGINT` 是十进制字符串；
+  `REAL` 按 32 位最短往返输出（`0.1` 就是 `0.1`，不是加宽到 64 位后的
+  `0.10000000149011612`），`FLOAT` 按 64 位最短往返输出。`BIT` 是 `true`/`false`。
+  `UNIQUEIDENTIFIER` 是大写标准文本（`01234567-89AB-CDEF-0123-456789ABCDEF`）。
+  `NUMERIC` 的列类型名是 `DECIMAL`（TDS 里两者是同一个类型），`ROWVERSION`/`TIMESTAMP`
+  的列类型名是 `BINARY`，值走 Base64。`BINARY`/`VARBINARY` 同样走 Base64；`IMAGE` 与
+  CLR 类型（`HIERARCHYID`、`GEOGRAPHY`、`GEOMETRY`）的类型名不在二进制名单里，值按内容
+  判断，恰好是合法 UTF-8 的字节会原样输出成字符串且不带标记——要稳定的 Base64 就先
+  `CAST` 成 `varbinary(max)`。
+- **SQL Server 的 `SQL_VARIANT` 按值推断**：上游不报告变体里的基类型，所以日期在
+  `0001-01-01` 的值按 `TIME` 输出、解码在 UTC 的值按无时区挂钟时间输出、带偏移的值按
+  瞬时输出；变体里的 `date` 会带 `T00:00:00`，小数与二进制按内容判文本或 Base64。
+  需要确定的形状就先 `CAST` 成具体类型。
+- **SQL Server 的 `count`**：查询是第一结果集的总行数（一条语句返回多个结果集时只有第
+  一个；`EXEC` 存储过程同样只取第一个）；DDL 是 0；DML 是受影响行数。语句里或同一连接
+  上先执行过 `SET NOCOUNT ON`，之后的写语句 `count` 是 0，不代表没写入。
+- **SQL Server 的语句分类有已知限制**：mink 在连库之前按首关键字决定走查询还是执行，
+  被判成写语句的结果集会被丢弃，`count` 是服务端 DONE 计数的累加。`EXEC`/`EXECUTE`、
+  `IF`、`PRINT`、`DBCC`、`WITH ... SELECT` 都走查询，行不丢；`BEGIN ... END`（含
+  `BEGIN TRY`）和 `DECLARE ... SELECT` 开头的会丢；`INSERT`/`UPDATE`/`DELETE`/`MERGE`
+  的 `OUTPUT` 子句是 T-SQL 的 `RETURNING`，但核心只认 `RETURNING` 关键字，`OUTPUT` 的
+  结果集同样被丢。要看这些输出，用 `OUTPUT INTO` 写进表或变量后再 `SELECT`。`GO` 是
+  客户端工具的批分隔符，不是 T-SQL，不要写进 `--command`。
 - **二进制列输出 Base64**，并把编码写进 `cols` 的第三项：`["blob_col", "BLOB", "base64"]`。
   `BLOB`/`BINARY`/`BIT`/`BYTEA` 都算二进制；非二进制列第三项是空串。嵌套类型的标记是
   `json`，不是 `base64`。
@@ -647,6 +714,9 @@ conn, err := mink.Open(ctx, mink.Spec{
   [AGENTS.md](AGENTS.md) 的 checklist。
 - SurrealDB 的 LIVE SELECT 长连接、RPC/WebSocket 协议、GraphQL 端点、参数绑定（SurrealQL
   的 `$name` 占位符）；只走 HTTP `/sql` 端点，一次一条语句。
+- SQL Server 的 Windows 集成认证（NTLM、Kerberos）、Azure AD 与访问令牌、Always Encrypted
+  与列加密、命名实例 / SQL Browser、命名管道、共享内存、TDS 8.0 `strict` 加密、故障转移
+  伙伴、多结果集（只取第一个）、存储过程的输出参数与表值参数；只走 TCP，只支持 SQL 认证。
 - 协议别名的引擎特有适配：GaussDB 的 SHA256/SM3 认证握手、各引擎私有的类型与 SQL
   方言。别名只复用所属线协议的驱动。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
@@ -673,6 +743,7 @@ MINK_TEST_MYSQL_DSN='app:secret@tcp(127.0.0.1:3306)/app?tls=skip-verify' go test
 MINK_TEST_PG_DSN='postgres://app:***@127.0.0.1:5432/app?sslmode=disable' go test ./driver/pg -count=1
 MINK_TEST_CLICKHOUSE_DSN='clickhouse://app:secret@127.0.0.1:9000/app' go test ./driver/clickhouse -count=1
 MINK_TEST_SURREALDB_DSN='surrealdb://root:root@127.0.0.1:8000/test/app' go test ./driver/surrealdb -count=1
+MINK_TEST_MSSQL_DSN='sqlserver://app:***@127.0.0.1:1433?database=app&encrypt=disable' go test ./driver/mssql -count=1
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。

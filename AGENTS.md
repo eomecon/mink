@@ -12,9 +12,10 @@ go test ./...
 
 - Go 版本下限由 `go.mod` 的 `go` 指令决定（目前 1.27，`modernc.org/sqlite`
   自身要求 1.26）；不要为了用新语法随手抬高它。
-- 直接依赖只有八个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
+- 直接依赖只有十个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
   `modernc.org/sqlite`、`github.com/go-sql-driver/mysql`、
   `github.com/ClickHouse/clickhouse-go/v2`、`github.com/jackc/pgx/v5`、
+  `github.com/microsoft/go-mssqldb`（TDS 协议）、
   `golang.org/x/term`（隐藏输入）、`golang.org/x/crypto`（SSH）与
   `github.com/kevinburke/ssh_config`（ssh config 解析）。加新依赖前先问：能不能用
   标准库做。
@@ -35,6 +36,7 @@ go test ./...
 | `driver/pg` | PostgreSQL 协议驱动的注册（`TimeHintDeclared`）与连接配置（pgx stdlib、sslmode 映射、固定 libpq 凭据来源），服务 postgres、cockroachdb、yugabytedb 等别名 |
 | `driver/clickhouse` | ClickHouse 驱动的注册（`TimeHintUTC` + `DateTypes` + 嵌套类型判定）与连接配置（native / HTTP 协议切换、TLS 开关、settings 透传） |
 | `driver/surrealdb` | SurrealDB 驱动的注册（`QueryOnly` + `Probe` + 嵌套类型判定）与 HTTP `/sql` 端点实现（`database/sql` 的 `Connector`/`Conn`/`Rows`，用标准库 `net/http`，不引 SDK） |
+| `driver/mssql` | SQL Server（TDS 协议）驱动的注册与连接配置（`msdsn.Config` + `NewConnectorConfig`、加密与证书校验映射、只允许 SQL 认证、四个白名单 property、隧道拨号器），以及在值到达核心之前把驱动形状转成规范 Go 值的 Connector/Conn/Stmt/Rows 包装；服务 mssql、sqlserver 两个类型名 |
 | `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、每类型可用的 TLS 模式、连接参数校验、密码环境变量解析 |
 | `internal/credential` | `~/.mink/credentials.json` 与 `~/.mink/key`：AES-256-GCM 加解密、AAD 绑定、主密钥解析（`MINK_MASTER_KEY` 优先）、默认凭据互斥、密码解析优先级；不 import `datasource`，调用方传中性的 `Resolve(Request)` |
 | `internal/output` | 输出契约：信封结构、JSON 编码、错误码 |
@@ -92,7 +94,8 @@ go test ./...
   `Spec.TLSName`（仍是数据源真实 `Host`）。驱动只认 `Spec.ConnectAddr()` /
   `Spec.ServerName()`，不许在驱动里判断“有没有隧道”，也不许出现 ssh 字段分支。
   MySQL 用 connector + `tls.Config{ServerName}`，PostgreSQL 用 `pgconn.Config.DialFunc`，
-  ClickHouse 用 `Options.DialContext`；`verify-full` 的 `ServerName` 必须是真实主机名。
+  ClickHouse 用 `Options.DialContext`，SQL Server 用 `Connector.Dialer`（同时实现
+  `HostDialer`，主机名交给隧道那头解析）；`verify-full` 的 `ServerName` 必须是真实主机名。
 - **逐跳独立校验**：ProxyJump 的每一跳各自解析 ssh config、各自认证、各自用
   `known_hosts` 校验主机密钥。默认 `known_hosts` 严格模式；`none` 必须显式指定且只在
   CLI 层往 stderr 打一行警告（库不打印）。`known_hosts` 缺失报 `config`，不静默放行。
@@ -130,14 +133,17 @@ go test ./...
 
 ## 新增驱动 checklist
 
-以 ClickHouse 驱动（最近一次新增）为样板，新增其它驱动时按顺序改这几处：
+以 ClickHouse 驱动（settings 透传与嵌套类型的样板）和 SQL Server 驱动（驱动交出的 Go
+形状与核心约定不一致时的样板）为准，新增其它驱动时按顺序改这几处：
 
 1. **注册**：新建 `driver/<engine>/<engine>.go`，在 `init()` 里调用
    `mink.Register(mink.Driver{Type: ..., Open: open, ValueShape: shape})`。`Open` 只负责把
    `mink.Spec` 变成驱动配置并打开一个句柄，然后 `SetMaxOpenConns(1)` /
    `SetMaxIdleConns(1)` / `SetConnMaxLifetime(0)`。MySQL 用 `sql.Open`；PostgreSQL 用
    `pgx.ParseConfig` + `stdlib.OpenDB(*cfg)`；ClickHouse 用 `clickhouse.OpenDB(*Options)`，
-   避免 DSN 二次解析。形状规则（`ValueShape`）提成包级导出变量，测试与注册共用一份。
+   避免 DSN 二次解析；SQL Server 用 `mssql.NewConnectorConfig(cfg)` + `sql.OpenDB`，
+   不拼连接串（连接串会把密码拼进去，再被上游解析一遍）。
+   形状规则（`ValueShape`）提成包级导出变量，测试与注册共用一份。
 2. **DSN / 配置与 TLS 映射**：连接串构造、协议切换、TLS 映射、非法组合报错都留在
    `driver/<engine>`；通用代码只认 `mink.Spec` 的字段和 `mink.TLS*` 常量。驱动必须
    拒绝自己表达不了的 TLS 模式，不许静默降级。PostgreSQL 的 `skip-verify` 映射成
@@ -147,6 +153,14 @@ go test ./...
    加密并校验证书链与主机名，`preferred` 没有等价语义，返回 `invalid_argument`。
    协议变体的接口默认端口（ClickHouse HTTP 8123）跟协议切换一起留在驱动，类型默认端口
    仍只写类型目录。
+   SQL Server 的加密是客户端请求加服务端协商：`disable` → `EncryptionDisabled`，
+   `preferred` → `EncryptionOff`（只加密登录包），`skip-verify` → `EncryptionRequired` +
+   信任任意证书（README 写明不安全），`verify-full` → `EncryptionRequired` + 系统根证书
+   校验证书链与主机名。证书校验只由 `TLSConfig.InsecureSkipVerify` 决定，四个模式都显式
+   设置它，不依赖上游默认（不写 `encrypt` 的连接串默认信任任意证书）。
+   用 `NewConnectorConfig` 而不是解析 DSN 时，上游不会再跑 `msdsn.Parse`：`Protocols`
+   必须显式给（空列表会让驱动跳过拨号再用 nil 连接），其余默认值逐个照 Parse 补齐，并用
+   一条「Config 与等价 DSN 解析结果逐字段相同」的测试钉住。
 3. **类型目录**：在 `internal/datasource` 的 `types` 表里加条目（名字、驱动、
    `Kind`、默认端口、可选 `TLSModes`），按名字排序。`TLSModes` 为 nil 表示接受
    `mink.TLSModes` 全集；驱动表达不了某个模式时在这里收窄，`datasource add` 会在保存前
@@ -168,13 +182,24 @@ go test ./...
      `Nullable`/`LowCardinality` 包装），root package 只负责反射递归成 JSON；不要在
      `values.go` 写引擎分支或引擎类型名。`[]byte` 是陷阱：`Array(UInt8)` 的 Go 值就是
      `[]byte`，嵌套判定必须优先于 Base64 判定。
+   - **驱动交出的 Go 形状和核心约定对不上时，在驱动层转换**，`mink.go` / `values.go`
+     不许加引擎类型名分支，也不许为某个引擎加「通用」case。样板是 `driver/mssql`：
+     go-mssqldb 把小数、money、GUID 交成 `[]byte`，把无时区的日期时间交成解码在 UTC 的
+     `time.Time`，核心分不清它们和二进制列、瞬时。驱动包一层 Connector/Conn/Stmt/Rows，
+     在 `Next` 里按 `DatabaseTypeName` 转成核心认识的规范 Go 值（文本或 `time.Time`），
+     列类型名保持原名。无时区的挂钟时间不写成带 `Z` 的瞬时；`TIME` 只给时间，不编造
+     日期；只有带偏移的类型才交给核心当瞬时。上游对不认识的类型 id 会 panic 的
+     ColumnType 方法不要转发，转发的那一个用 `recover` 兜住并返回空名（核心按值嗅探）。
    - 输出契约（信封字段、`version`、`--full/--preview`、`skipped`、`a#2`、Base64 标记）
      不许改；新增第三个编码标记 `json` 是唯一扩展。
    - 驱动不报告 affected rows 时 `count` 保持 0（ClickHouse 写语句如此），README 与
      `sql execute --help` 要写明这不代表没写入。
-5. **CLI**：`datasource add` 的 `--type` 帮助由类型目录自动生成，无需手写；如果新驱动
-   需要新 flag，先问能否用 `--property` 表达。凭证仍然只走 `--password-env`，永远
-   不加 `--password`。
+5. **CLI**：`datasource add` 的 `--type` 帮助由类型目录自动生成，无需手写。
+   如果新驱动需要新 flag，先问能否用 `--property` 表达。凭证仍然只走 `--password-env`，永远
+   不加 `--password`。`--property` 只能透传驱动真的会读的参数：走类型化配置而不是 DSN 的
+   驱动（如 SQL Server 的 `NewConnectorConfig`）要先核实 `Parameters` 在这条路径上是否
+   生效，不生效就只暴露映射到类型化字段的白名单，其余键显式报错；TLS 与身份相关的键
+   一律拒绝，`--property` 不能削弱 `--tls`。
 6. **测试**：驱动配置 / DSN / TLS 表驱动测试 + 值成形表驱动测试（用驱动实际返回的 Go
    值；可用 `pgtype.Map` 这类类型库解码，ClickHouse 则直接构造
    `uint64`/`big.Int`/`[]byte`/`map` 形状并走 `NormalizeColumnValueWithShape`）+

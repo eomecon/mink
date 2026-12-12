@@ -2,6 +2,36 @@
 
 ## 未发布
 
+- 新增 SQL Server 驱动 `driver/mssql`（`github.com/microsoft/go-mssqldb` v1.12.0，TDS 协议）：
+  类型目录加 `mssql`（默认端口 1433）与别名 `sqlserver`；Azure SQL 走同一协议，用
+  `--type mssql`。只支持 SQL 认证：`--username` 必填且不能是 `DOMAIN\user` 这种 Windows
+  账号——上游在用户名为空（Windows）时改用本机身份、在带反斜杠时改走 NTLM，mink 把这两种
+  情况在连接前拒绝。Windows 集成认证、Azure AD、access token、Always Encrypted、命名实例、
+  命名管道与共享内存都不做。
+- SQL Server 的 TLS 四档都由驱动显式表达，不依赖上游默认（连接串不写 `encrypt` 时上游
+  信任任意证书）：`disable` → `EncryptionDisabled`；`preferred` → `EncryptionOff`（登录包
+  加密，不校验证书，不防中间人）；`skip-verify` → `EncryptionRequired` + 信任任意证书
+  （**不安全**）；`verify-full` → `EncryptionRequired` + 用系统根证书校验证书链与主机名
+  （TLS 1.2 起）。TDS 8.0 的 `strict` 不暴露。SSH 隧道下拨号地址走隧道监听，`Host`、端口与
+  证书校验名仍是真实主机。
+- `--property` 只认四个键，映射到驱动的类型化字段：`dial_timeout`、`connection_timeout`、
+  `app_name`、`workstation_id`。`NewConnectorConfig` 路径下驱动的 `Parameters` 只对集成
+  认证和 Kerberos 生效，其余连接串关键字不会被读取，所以其它键一律报错：TLS 与身份相关的
+  键（`encrypt`、`trustservercertificate`、`certificate`、`hostnameincertificate`、`host`、
+  `port`、`user id`、`password`、`database`、`instance`、`columnencryption` 等）报
+  「controlled by mink」，别的键报「not supported」。
+- 驱动在值到达核心之前包了一层 Connector / Conn / Stmt / Rows（`mink.go`、`values.go`
+  一行未改）：go-mssqldb v1.12.0 把 DECIMAL/NUMERIC/MONEY/SMALLMONEY 与 UNIQUEIDENTIFIER
+  交成 `[]byte`，把所有日期时间类型交成 `time.Time`（无时区值解码在 UTC，与瞬时无法
+  区分）。包装层按声明类型把它们转成规范 Go 值：小数与 money 是精确十进制文本，GUID 是
+  大写标准文本；`DATE` → `YYYY-MM-DD`，`TIME` → `HH:MM:SS[.frac]`，`DATETIME2`/
+  `DATETIME`/`SMALLDATETIME` → 不带时区后缀的 `YYYY-MM-DDTHH:MM:SS[.frac]`，
+  `DATETIMEOFFSET` → UTC 瞬时（`Z` 结尾）；`REAL` 按 32 位最短往返输出。列类型名保持
+  驱动给的原名。
+- 新增 gated 集成测试 `TestIntegrationMSSQL`（`MINK_TEST_MSSQL_DSN` 未设置时 `t.Skip`）。
+  单元测试不连真实 SQL Server：配置与 TLS 映射、值成形表、假驱动的端到端信封、假端点的
+  连接失败路径、隧道拨号都默认就跑。
+
 - 类型目录新增 12 个协议别名，纯数据，不加驱动、不加依赖、不加 flag：复用 `postgres`
   驱动的 `timescaledb`、`greenplum`、`gaussdb`、`hologres`、`pgvector`、`redshift`、
   `questdb`、`polardb-pg`，与复用 `mysql` 驱动的 `databend`、`singlestore`、`vitess`、
