@@ -46,6 +46,14 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.s
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
 
+国内镜像在 [Gitee](https://gitee.com/eomecon/mink/releases) 上有同一批制品。装镜像版要
+同时给地址和版本：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh \
+  | MINK_BASE_URL=https://gitee.com/eomecon/mink/releases/download MINK_VERSION=v0.3.1 sh
+```
+
 ### 升级
 
 装好之后不必再跑脚本：`mink update` 会下载 release、核对 `checksums.txt`、把当前
@@ -829,6 +837,20 @@ SHA-256），最后 `gh release create --notes-file`。
 scripts/release-notes.sh 0.3.1            # 用 dist/
 scripts/release-notes.sh 0.3.1 some/dir   # 指定制品目录
 ```
+
+### 本地构建与多平台上传
+
+不想等 CI 时，本机交叉编译同一批制品并同时发到 GitHub 与 Gitee：
+
+```sh
+scripts/build-release.sh 0.3.1   # 写 dist/：四个 tar.gz + checksums.txt
+scripts/upload-release.sh 0.3.1  # 先 GitHub，再 Gitee
+```
+
+`upload-release.sh` 从 `~/.config/gitee/credentials.yml` 取 `gitee auth` 存的令牌，用
+`Authorization: token` 头发给 Gitee 的 `attach_files`（同一令牌放在 `?access_token=`
+查询参数里会被拒成 401）；两级都幂等，已存在的 release 和附件跳过，可以重复跑。
+GitHub 用 `gh`，所以要先 `gh auth login`。
 
 ## 许可
 

@@ -234,3 +234,7 @@ go test ./...
 - 发版说明只来自 `CHANGELOG.md` 的 `## <版本>` 段落（`scripts/release-notes.sh` 提取，
   workflow 用 `--notes-file`）；不要用 `--generate-notes` 兜底，段落缺失就让 workflow
   失败，不发没有正文的 release。
+- 本地发版用 `scripts/build-release.sh <版本>` 出 `dist/`，再 `scripts/upload-release.sh
+  <版本>` 同时发 GitHub 与 Gitee 镜像；两个脚本都幂等，重跑不重复建 release、不重复传
+  附件。Gitee 令牌取自 `gitee auth` 存的 `~/.config/gitee/credentials.yml`，走
+  `Authorization: token` 头（查询参数形式会 401）；制品内容与 CI 产出一致。
