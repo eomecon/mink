@@ -18,6 +18,7 @@ import (
 	_ "github.com/eomecon/mink/driver/pg"
 	_ "github.com/eomecon/mink/driver/sqlite"
 	_ "github.com/eomecon/mink/driver/surrealdb"
+	_ "github.com/eomecon/mink/driver/trino"
 )
 
 // run executes one CLI run against a private home directory.
@@ -270,7 +271,7 @@ func TestVersion(t *testing.T) {
 		t.Errorf("data = %v", data)
 	}
 	drivers := data["drivers"].([]any)
-	want := []string{"clickhouse", "mssql", "mysql", "postgres", "sqlite", "sqlite3", "surrealdb"}
+	want := []string{"clickhouse", "mssql", "mysql", "postgres", "sqlite", "sqlite3", "surrealdb", "trino"}
 	if len(drivers) != len(want) {
 		t.Fatalf("drivers = %v, want %v", drivers, want)
 	}
@@ -516,6 +517,7 @@ func TestDatasourceAddHelpListsTypes(t *testing.T) {
 		"timescaledb (5432)", "greenplum (5432)", "gaussdb (8000)", "hologres (80)",
 		"pgvector (5432)", "redshift (5439)", "questdb (8812)", "polardb-pg (5432)",
 		"databend (3307)", "singlestore (3306)", "vitess (15306)", "polardb (3306)",
+		"trino (8080)",
 		"--password-env", "--tls", "disable, skip-verify, preferred, verify-full",
 	} {
 		if !strings.Contains(stdout, want) {

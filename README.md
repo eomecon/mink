@@ -1,7 +1,7 @@
 # mink
 
 面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
-ClickHouse、SurrealDB、SQL Server（含 Azure SQL），以及两个线协议家族：MySQL 协议
+ClickHouse、SurrealDB、Trino、SQL Server（含 Azure SQL），以及两个线协议家族：MySQL 协议
 （MySQL、MariaDB、TiDB、Databend、SingleStore 等）与 PostgreSQL 协议（PostgreSQL、
 CockroachDB、TimescaleDB、Redshift 等）。完整的类型列表与默认端口见[支持矩阵](#支持矩阵)。
 
@@ -111,6 +111,7 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `polardb` | `mysql` | 3306 | PolarDB MySQL 版；`mysql` 驱动的别名 |
 | `mssql` | `mssql` | 1433 | SQL Server 与 Azure SQL（TDS 协议）；只支持 SQL 认证 |
 | `sqlserver` | `mssql` | 1433 | `mssql` 的别名 |
+| `trino` | `trino` | 8080 | Trino（HTTP 客户端协议）；`--database` 是 `catalog/schema`，不连 Presto |
 | `postgres` | `postgres` | 5432 | PostgreSQL |
 | `postgresql` | `postgres` | 5432 | `postgres` 的别名 |
 | `pgsql` | `postgres` | 5432 | `postgres` 的别名 |
@@ -199,12 +200,39 @@ SQL Server 的 `--property` 只认四个键：`dial_timeout`（TCP 连接超时�
 `columnencryption` 这类 TLS 与身份相关的键报 `controlled by mink`，别的键报
 `not supported`——`--property` 不能削弱 `--tls`。
 
+Trino 走 HTTP 客户端协议（`X-Trino-*` 头），不是 JDBC，也不是 Presto 的协议，所以没有
+`presto` 别名。认证只有 basic：`--username` 必填（客户端的 DSN 要求有用户），密码从
+credential 或 `--password-env` 来。`--tls` 三档可选，`preferred` 被拒绝：
+
+| `--tls` | 行为 |
+| --- | --- |
+| `disable` | `http://`，不加密；此时**不能带密码**，客户端直接拒绝，驱动报 `a password requires TLS` |
+| `skip-verify` | `https://`，加密但**不校验证书**（**不安全**，只在信任网络路径时用） |
+| `verify-full` | `https://`，用系统根证书校验证书链与主机名 |
+| `preferred` | 没有等价语义（客户端协议没有“服务端支持就加密”的握手），`datasource add` 在保存前返回 `invalid_argument` |
+
+`--database` 一次给 catalog 和 schema 两段（`hive/default`，按第一个 `/` 切）；只给
+`hive` 时 schema 用会话默认值，留空则都用会话默认值。`--property` 只认六个键：
+`source`（`X-Trino-Source`，默认 `mink`）、`time_zone`（会话时区，默认 `UTC`）、
+`naive_time_zone`（无时区时间值的解码时区，默认 `UTC`）、`http_proxy` 与 `socks_proxy`
+（`host:port`，互斥）、`query_timeout`（单条语句的超时，Go duration）。两个时区默认钉成
+`UTC`，否则结果取决于运行 mink 的机器的本机时区。HTTP 代理只从 `--property` 来，
+**不读** `HTTP_PROXY`/`HTTPS_PROXY` 环境变量；同理 `--property` 不能改 TLS、身份、
+catalog/schema 或重试设置，这些键报 `controlled by mink`。OAuth2、浏览器外部认证、
+JWT/access token、Kerberos、客户端证书都不做。
+
+语句不会重发：客户端默认对每条 HTTP 请求重发 20 次（429/502/503/504 都算），
+`POST /v1/statement` 也在其中——服务端已经执行、响应在代理处丢掉时，重发会让写语句执行
+两次。驱动把 `request_retry_max_attempts` 钉成 1，所以整个连接只发一次，取结果的 GET
+也不再重试；代价是这些瞬时错误直接报成 `statement_failed`，交给调用方决定。
+
 本机没有 Docker 也能开发：单元测试不连真实服务器；只有设置了 `MINK_TEST_MYSQL_DSN`
 时 `driver/mysql` 的集成测试才运行，只有设置了 `MINK_TEST_PG_DSN` 时 `driver/pg`
 的集成测试才运行，只有设置了 `MINK_TEST_CLICKHOUSE_DSN` 时 `driver/clickhouse` 的
 集成测试才运行，只有设置了 `MINK_TEST_SSH_TARGET` 时 SSH 隧道的 gated 集成测试才运行，
 只有设置了 `MINK_TEST_SURREALDB_DSN` 时 `driver/surrealdb` 的集成测试才运行，
 只有设置了 `MINK_TEST_MSSQL_DSN` 时 `driver/mssql` 的集成测试才运行，
+只有设置了 `MINK_TEST_TRINO_DSN` 时 `driver/trino` 的集成测试才运行，
 否则 `t.Skip`。隧道本身有一条默认就跑的进程内测试：测试进程里起一个最小 SSH 服务端
 （含 `direct-tcpip` 转发）和一个 echo 服务，走真实字节往返，不需要 Docker 或跳板机。
 
@@ -438,6 +466,30 @@ mink sql execute --datasource local --command 'select name, value from metrics'
   的 `OUTPUT` 子句是 T-SQL 的 `RETURNING`，但核心只认 `RETURNING` 关键字，`OUTPUT` 的
   结果集同样被丢。要看这些输出，用 `OUTPUT INTO` 写进表或变量后再 `SELECT`。`GO` 是
   客户端工具的批分隔符，不是 T-SQL，不要写进 `--command`。
+- **Trino 的时间按类型成形**：`date` → `YYYY-MM-DD`；`timestamp(p)` 是无时区挂钟时间 →
+  `YYYY-MM-DDTHH:MM:SS[.frac]`，**不加 `Z`**；`timestamp(p) with time zone` 是瞬时 → UTC
+  加 `Z`；`time(p)` → `HH:MM:SS[.frac]`，`time(p) with time zone` 保留钟面与数值偏移
+  （`13:04:05.123+02:00`），都不编造日期。无时区值按 `naive_time_zone` 解码（默认 UTC），
+  会话时区 `time_zone` 也是 UTC，所以同一条记录在任何时区的机器上输出相同。
+- **Trino 的数值不过 `float64`**：`decimal(p,s)` 是服务端原文（`123.450000000`，末尾 0
+  保留）；`tinyint`…`bigint` 是十进制字符串；`real`/`double` 按最短往返输出；`boolean`
+  是 `true`/`false`；`varbinary` 走 Base64 并标 `base64`；`json`、`uuid`、`ipaddress`、
+  `interval` 是原文字符串。
+- **Trino 的嵌套类型是 JSON 文本**：`array(...)`、`map(...)`、`row(...)` 输出紧凑 JSON，
+  `cols` 第三项标 `json`：`array(integer)` → `"[1,2]"`、`map(varchar, integer)` →
+  `"{\"a\":1}"`、`row(a integer, b varchar)` → `"{\"a\":1,\"b\":\"x\"}"`（对象而不是位置
+  数组；匿名字段叫 `field0`、`field1`）。嵌套里的 `varbinary` 是字节数组，嵌套里的
+  `timestamp` 元素按 UTC RFC3339Nano 写成字符串——层内的无时区值也会带 `Z`，这是 JSON
+  编码器的形状，要确定形状就先在 SQL 里 `CAST`。
+- **Trino 的 `count`**：查询是返回的总行数；写语句是服务端的 `updateCount`
+  （`INSERT`/`UPDATE`/`DELETE`/`MERGE`），DDL 是 0。
+- **Trino 的语句分类有已知限制**：`SELECT`、`WITH … SELECT`、`VALUES`、`TABLE`、
+  `SHOW …`、`DESCRIBE`、`EXPLAIN`、`EXPLAIN ANALYZE`、`CALL`、`EXECUTE` 走查询；
+  `INSERT`/`UPDATE`/`DELETE`/`MERGE`、`CREATE`/`DROP`/`ALTER`/`TRUNCATE`、`USE`、
+  `SET SESSION`、`RESET SESSION`、`START TRANSACTION`/`COMMIT`/`ROLLBACK`、
+  `PREPARE`/`DEALLOCATE PREPARE`、`COMMENT ON`、`ANALYZE`、`GRANT`/`REVOKE` 走执行。
+  **`DENY` 不在核心的写关键字名单里，会被当查询：`outcome` 是 `rows`、`count` 是 0，
+  但语句确实执行了**，判断依据仍是 `success`。
 - **二进制列输出 Base64**，并把编码写进 `cols` 的第三项：`["blob_col", "BLOB", "base64"]`。
   `BLOB`/`BINARY`/`BIT`/`BYTEA` 都算二进制；非二进制列第三项是空串。嵌套类型的标记是
   `json`，不是 `base64`。
@@ -719,6 +771,9 @@ conn, err := mink.Open(ctx, mink.Spec{
   伙伴、多结果集（只取第一个）、存储过程的输出参数与表值参数；只走 TCP，只支持 SQL 认证。
 - 协议别名的引擎特有适配：GaussDB 的 SHA256/SM3 认证握手、各引擎私有的类型与 SQL
   方言。别名只复用所属线协议的驱动。
+- Trino 的 OAuth2、浏览器外部认证、JWT/access token、Kerberos、客户端证书认证；Presto
+  兼容（协议头不同，不设 `presto` 别名）；`variant` 列的类型化成形（按客户端给的 Go 形状
+  原样输出）；多结果集；请求重发（见上文，固定只发一次）。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
 - 系统钥匙串（macOS Keychain、libsecret、wincred）、TUI 交互向导、密钥轮换自动化。
@@ -744,6 +799,7 @@ MINK_TEST_PG_DSN='postgres://app:***@127.0.0.1:5432/app?sslmode=disable' go test
 MINK_TEST_CLICKHOUSE_DSN='clickhouse://app:secret@127.0.0.1:9000/app' go test ./driver/clickhouse -count=1
 MINK_TEST_SURREALDB_DSN='surrealdb://root:root@127.0.0.1:8000/test/app' go test ./driver/surrealdb -count=1
 MINK_TEST_MSSQL_DSN='sqlserver://app:***@127.0.0.1:1433?database=app&encrypt=disable' go test ./driver/mssql -count=1
+MINK_TEST_TRINO_DSN='http://app:***@127.0.0.1:8080/hive/default' go test ./driver/trino -count=1
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。

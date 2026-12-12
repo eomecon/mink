@@ -31,6 +31,32 @@
 - 新增 gated 集成测试 `TestIntegrationMSSQL`（`MINK_TEST_MSSQL_DSN` 未设置时 `t.Skip`）。
   单元测试不连真实 SQL Server：配置与 TLS 映射、值成形表、假驱动的端到端信封、假端点的
   连接失败路径、隧道拨号都默认就跑。
+- 新增 Trino 驱动 `driver/trino`（`github.com/trinodb/trino-go-client` v1.6.0，HTTP 客户端
+  协议）：类型目录只加 `trino`（默认端口 8080），不加 `presto` 别名（协议头不同）。认证只有
+  basic，`--username` 必填；OAuth2、浏览器外部认证、JWT/access token、Kerberos、客户端证书
+  都不做。`--database` 是 `catalog/schema`（按第一个 `/` 切）。
+- Trino 的 TLS 三档由驱动显式表达，`preferred` 拒绝并在类型目录把 `TLSModes` 收窄成
+  `disable, skip-verify, verify-full`（`datasource add` 在保存前返回 `invalid_argument`）：
+  `disable` → `http://`；`skip-verify` → `https://` 不校验证书（**不安全**）；
+  `verify-full` → `https://` + 系统根证书与主机名校验。`http` + 密码被驱动在连接前拒绝。
+  SSH 隧道下 `http.Client` 的 `DialContext` 拨隧道监听，证书名仍是真实主机。
+- Trino 的 `--property` 只认 `source`、`time_zone`、`naive_time_zone`、`http_proxy`、
+  `socks_proxy`、`query_timeout`；TLS、身份、catalog/schema 与重试相关的键报
+  「controlled by mink」，别的键报「not supported」。`TimeZone` 与 `NaiveTimeZone` 默认
+  都钉成 `UTC`，结果不依赖本机时区；代理只从 property 来，HTTP 客户端不读
+  `HTTP_PROXY` 环境变量。
+- Trino 的请求重发钉成一次：客户端默认对每条请求重发 20 次（429/502/503/504），
+  `POST /v1/statement` 也在其中，重发会让写语句执行两次；驱动设
+  `RequestRetryMaxAttempts=1`，代价是取结果的 GET 也不再重试。
+- Trino 的类型保真在驱动内完成（`mink.go`、`values.go` 一行未改）：`TIME`/`TIME WITH TIME
+  ZONE` 转成钟面文本（后者带数值偏移）而不是虚构日期的瞬时；`ROW`（含嵌套在 array/map 里
+  的）转成按字段名的 JSON 对象；`array`/`map`/`row` 由 `ValueShape.NestedType` 标 `json`。
+  `timestamp(p)` 无时区 → 不带 `Z` 的挂钟时间，`timestamp(p) with time zone` → UTC + `Z`，
+  `date` → `YYYY-MM-DD`，`decimal` 保持服务端原文。
+- 新增 gated 集成测试 `TestIntegrationTrino`（`MINK_TEST_TRINO_DSN` 未设置时 `t.Skip`），
+  以及默认就跑的 `httptest` 假 coordinator 端到端测试（覆盖 `cols` 类型名、`json`/`base64`
+  标记、时间与嵌套值形状、`updateCount`）、配置/TLS/property/隧道表驱动测试与
+  `IsQuery` 判定表。
 
 - 类型目录新增 12 个协议别名，纯数据，不加驱动、不加依赖、不加 flag：复用 `postgres`
   驱动的 `timescaledb`、`greenplum`、`gaussdb`、`hologres`、`pgvector`、`redshift`、
