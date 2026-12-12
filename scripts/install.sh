@@ -1,9 +1,9 @@
 #!/bin/sh
 # Install the mink CLI from GitHub or Gitee releases.
 #
-#   curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- v0.0.1
-#   curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo gitee
+#   curl -fsSL https://eomecon.com/mink/install.sh | sh
+#   curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- v0.0.1
+#   curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee
 #
 # Arguments:
 #   --repo <name>     download source: github (default) or gitee
