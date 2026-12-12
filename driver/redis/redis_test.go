@@ -273,8 +273,8 @@ func TestValueShape(t *testing.T) {
 	}
 }
 
-// TestArrayShape pins the list/set output: one column "value", one row per
-// element.
+// TestArrayShape pins the list/set output: a homogeneous string list becomes a
+// "string" column, one row per element, with plain (unquoted) values.
 func TestArrayShape(t *testing.T) {
 	rows, err := redis.BuildRows([]any{"a", "b", "c"})
 	if err != nil {
@@ -285,16 +285,79 @@ func TestArrayShape(t *testing.T) {
 		t.Fatalf("cols = %v", cols)
 	}
 	typeNamer := rows.(interface{ ColumnTypeDatabaseTypeName(int) string })
-	if typeNamer.ColumnTypeDatabaseTypeName(0) != "array" {
-		t.Errorf("type = %q, want array", typeNamer.ColumnTypeDatabaseTypeName(0))
+	if got := typeNamer.ColumnTypeDatabaseTypeName(0); got != "string" {
+		t.Errorf("type = %q, want string", got)
 	}
-	var count int
+	var got []any
 	dest := make([]driver.Value, 1)
 	for rows.Next(dest) == nil {
-		count++
+		got = append(got, dest[0])
 	}
-	if count != 3 {
-		t.Errorf("rows = %d, want 3", count)
+	want := []any{"a", "b", "c"}
+	if len(got) != len(want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d = %#v, want %#v", i, got[i], want[i])
+		}
+	}
+}
+
+// TestArrayIntegerShape pins an all-integer list: an "integer" column with the
+// int64 values passed through.
+func TestArrayIntegerShape(t *testing.T) {
+	rows, err := redis.BuildRows([]any{int64(1), int64(2), int64(3)})
+	if err != nil {
+		t.Fatalf("BuildRows: %v", err)
+	}
+	typeNamer := rows.(interface{ ColumnTypeDatabaseTypeName(int) string })
+	if got := typeNamer.ColumnTypeDatabaseTypeName(0); got != "integer" {
+		t.Errorf("type = %q, want integer", got)
+	}
+	dest := make([]driver.Value, 1)
+	if err := rows.Next(dest); err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	if dest[0] != int64(1) {
+		t.Errorf("first = %#v, want int64(1)", dest[0])
+	}
+}
+
+// TestNestedArrayStaysJSON pins the module-reply shape: a list holding nested
+// values stays an "array" column, and the core renders each cell as compact
+// JSON exactly once (no doubled quotes).
+func TestNestedArrayStaysJSON(t *testing.T) {
+	rows, err := redis.BuildRows([]any{
+		[]any{"x", "y"},
+		[]any{int64(1), int64(2)},
+	})
+	if err != nil {
+		t.Fatalf("BuildRows: %v", err)
+	}
+	typeNamer := rows.(interface{ ColumnTypeDatabaseTypeName(int) string })
+	if got := typeNamer.ColumnTypeDatabaseTypeName(0); got != "array" {
+		t.Errorf("type = %q, want array", got)
+	}
+	// Simulate the core: it JSON-encodes each cell because the column is nested.
+	dest := make([]driver.Value, 1)
+	enc := mink.ColumnEncodingWithShape("array", nil, redis.Shape)
+	if enc != mink.EncodingJSON {
+		t.Errorf("encoding = %q, want json", enc)
+	}
+	if err := rows.Next(dest); err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	cell, _ := mink.NormalizeColumnValueWithShape(dest[0], "array", redis.Shape, enc)
+	if cell != `["x","y"]` {
+		t.Errorf("nested cell = %#v, want [\"x\",\"y\"] (encoded once)", cell)
+	}
+	if err := rows.Next(dest); err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	cell, _ = mink.NormalizeColumnValueWithShape(dest[0], "array", redis.Shape, enc)
+	if cell != `[1,2]` {
+		t.Errorf("nested int cell = %#v, want [1,2]", cell)
 	}
 }
 
@@ -321,7 +384,8 @@ func TestMapShape(t *testing.T) {
 	}
 }
 
-// TestNestedValuesAreJSON pins nested structures: compact JSON text.
+// TestNestedValuesAreJSON pins nested structures inside a list: the column is an
+// "array" and the core renders each structured element as compact JSON text.
 func TestNestedValuesAreJSON(t *testing.T) {
 	rows, err := redis.BuildRows([]any{
 		map[string]any{"key": "val"},
@@ -330,26 +394,24 @@ func TestNestedValuesAreJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRows: %v", err)
 	}
+	typeNamer := rows.(interface{ ColumnTypeDatabaseTypeName(int) string })
+	if got := typeNamer.ColumnTypeDatabaseTypeName(0); got != "array" {
+		t.Errorf("type = %q, want array", got)
+	}
+	enc := mink.ColumnEncodingWithShape("array", nil, redis.Shape)
 	dest := make([]driver.Value, 1)
+	// The driver hands nested values over raw; the core JSON-encodes them once.
 	if err := rows.Next(dest); err != nil {
 		t.Fatalf("Next: %v", err)
 	}
-	got, ok := dest[0].(string)
-	if !ok {
-		t.Fatalf("value = %#v, want string", dest[0])
-	}
-	if got != `{"key":"val"}` {
-		t.Errorf("nested map = %q", got)
+	if got, _ := mink.NormalizeColumnValueWithShape(dest[0], "array", redis.Shape, enc); got != `{"key":"val"}` {
+		t.Errorf("nested map = %#v, want {\"key\":\"val\"}", got)
 	}
 	if err := rows.Next(dest); err != nil {
 		t.Fatalf("Next: %v", err)
 	}
-	got, ok = dest[0].(string)
-	if !ok {
-		t.Fatalf("value = %#v, want string", dest[0])
-	}
-	if got != `[1,2]` {
-		t.Errorf("nested array = %q", got)
+	if got, _ := mink.NormalizeColumnValueWithShape(dest[0], "array", redis.Shape, enc); got != `[1,2]` {
+		t.Errorf("nested array = %#v, want [1,2]", got)
 	}
 }
 
@@ -419,8 +481,13 @@ func TestEndToEndWithMiniredis(t *testing.T) {
 	if len(res.Rows) != 3 {
 		t.Fatalf("LRANGE rows = %d, want 3", len(res.Rows))
 	}
-	if res.Cols[0][1] != "array" {
-		t.Errorf("type = %q, want array", res.Cols[0][1])
+	// A homogeneous string list is a plain "string" column: values carry no
+	// JSON quoting (the old "array" label made the core emit "\"a\"").
+	if res.Cols[0][1] != "string" {
+		t.Errorf("type = %q, want string", res.Cols[0][1])
+	}
+	if res.Rows[0][0] != "a" || res.Rows[1][0] != "b" || res.Rows[2][0] != "c" {
+		t.Errorf("LRANGE values = %v, want unquoted a/b/c", res.Rows)
 	}
 
 	// HGETALL a hash - go-redis returns map[any]any, one row with N columns.

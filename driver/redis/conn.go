@@ -186,7 +186,7 @@ func buildRows(val any, binaryKeys bool) (driver.Rows, error) {
 			values:  [][]driver.Value{{v}},
 		}, nil
 	case []any:
-		return rowsFromArray(v, binaryKeys)
+		return rowsFromArray(v)
 	case map[string]any:
 		return rowsFromMap(v, binaryKeys)
 	case map[any]any:
@@ -215,7 +215,13 @@ func normalizeMap(m map[any]any) map[string]any {
 
 // rowsFromArray builds rows from a Redis list/set/array result. Each element
 // becomes one row in a single "value" column.
-func rowsFromArray(items []any, binaryKeys bool) (driver.Rows, error) {
+//
+// The column type follows the elements so a homogeneous list is not mangled by
+// JSON encoding: all-string elements become a "string" column and all-integer
+// elements an "integer" column, each rendered plainly. A mixed list, or one
+// holding nested values (module replies such as JSON.GET and COMMAND INFO), stays
+// an "array" column marked json, and the core JSON-encodes each cell once.
+func rowsFromArray(items []any) (driver.Rows, error) {
 	if len(items) == 0 {
 		return &resultRows{
 			columns: []string{"value"},
@@ -223,15 +229,55 @@ func rowsFromArray(items []any, binaryKeys bool) (driver.Rows, error) {
 			values:  [][]driver.Value{{nil}},
 		}, nil
 	}
-	values := make([][]driver.Value, 0, len(items))
-	for _, item := range items {
-		values = append(values, []driver.Value{formatValue(item, false)})
+	switch classifyElements(items) {
+	case "string":
+		values := make([][]driver.Value, 0, len(items))
+		for _, item := range items {
+			values = append(values, []driver.Value{item})
+		}
+		return &resultRows{columns: []string{"value"}, types: []string{"string"}, values: values}, nil
+	case "integer":
+		values := make([][]driver.Value, 0, len(items))
+		for _, item := range items {
+			values = append(values, []driver.Value{item})
+		}
+		return &resultRows{columns: []string{"value"}, types: []string{"integer"}, values: values}, nil
+	default:
+		// Mixed or nested: keep the array column and let the core JSON-encode
+		// each cell. Values are handed over raw (not pre-encoded) so a nested
+		// value is encoded exactly once, not double-quoted; database/sql passes
+		// a structured value through to the *any scan target, which is how the
+		// SurrealDB driver carries its documents.
+		values := make([][]driver.Value, 0, len(items))
+		for _, item := range items {
+			values = append(values, []driver.Value{item})
+		}
+		return &resultRows{columns: []string{"value"}, types: []string{"array"}, values: values}, nil
 	}
-	return &resultRows{
-		columns: []string{"value"},
-		types:   []string{"array"},
-		values:  values,
-	}, nil
+}
+
+// classifyElements reports the column type a homogeneous list deserves:
+// "string" when every element is a string, "integer" when every element is an
+// int64, and "array" for a mixed list or one holding nested values or nil.
+func classifyElements(items []any) string {
+	allString, allInt := true, true
+	for _, item := range items {
+		switch item.(type) {
+		case string:
+			allInt = false
+		case int64:
+			allString = false
+		default:
+			return "array"
+		}
+	}
+	if allString {
+		return "string"
+	}
+	if allInt {
+		return "integer"
+	}
+	return "array"
 }
 
 // rowsFromMap builds a single row from a Redis hash result. Each key becomes

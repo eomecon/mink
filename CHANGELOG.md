@@ -15,8 +15,9 @@
   `pool_size`（默认 1）、`pool_timeout`、`binary_keys`（布尔，字符串按原始字节 Base64
   编码，默认关）。TLS 与身份相关的键报 `controlled by mink`，未知键报 `not supported`。
 - 命令结果按返回的 Go 值形状封装：字符串 → 一列 `value`（string）；整数 → 一列 `value`
-  （integer）；列表/集合 → 一列 `value`（array），每元素一行；哈希 → 每键一列、一行；
-  nil → 一列 `value`（null）。嵌套值输出紧凑 JSON 并在 `cols` 第三项标 `json`。
+  （integer）；列表/集合 → 每元素一行，列类型跟着元素走——全字符串时 `string`、全整数时
+  `integer`（按标量输出，不加 JSON 引号），混合或含嵌套时 `array` 并在 `cols` 第三项标
+  `json`（嵌套值只编码一次）；哈希 → 每键一列、一行；nil → 一列 `value`（null）。
 - 测试用 `github.com/alicebob/miniredis/v2` 起假 Redis 服务端做端到端验证（不连真实
   服务）；另加 gated 集成测试 `TestIntegrationRedis`（`MINK_TEST_REDIS_DSN` 未设置时跳过）。
   不支持事务、Pub/Sub、Streams、连接复用与集群/哨兵拓扑。
