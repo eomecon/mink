@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.4.0 - 2026-12-12
 
 - 新增 Redis 驱动 `driver/redis`（`github.com/redis/go-redis/v9` v9.24.1，Redis 命令协议）：
   类型目录加 `redis`（默认端口 6379）。Redis 命令不是 SQL，驱动声明 `QueryOnly`（所有命令
@@ -33,6 +33,11 @@
   既有测试和 `--base-url` 用法不受影响。
 - `mink update` 的结果里新增 `source` 字段，给出实际使用的 release 根，方便确认这次
   升级走的是哪个源。
+- GitCode（`gitcode.com/eomecon/mink`）成为第三个发布镜像，制品与 GitHub、Gitee 完全一致。
+  `scripts/install.sh` 与 `mink update` 都认 `--repo gitcode`；`scripts/upload-release.sh`
+  一次跑完 GitHub → Gitee → GitCode 三级，未装 `gc` 或未登录时跳过 GitCode，不影响前两级。
+- `scripts/build-release.sh <版本>` 与 `scripts/upload-release.sh <版本>` 可以本机交叉编译并
+  同时发三个平台，两级都幂等，重跑不重复建 release、不重复传附件。
 
 ## 0.3.1 - 2026-12-12
 

@@ -32,8 +32,8 @@ curl -fsSL https://eomecon.com/mink/install.sh | sh
 ```sh
 curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee
 curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitcode
-curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo github v0.3.1
-curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- v0.3.1
+curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo github v0.4.0
+curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- v0.4.0
 ```
 
 环境变量：
@@ -49,10 +49,10 @@ MINK_INSTALL_DIR=$HOME/bin sh <(curl -fsSL https://eomecon.com/mink/install.sh)
 
 | 平台 | 文件 |
 | --- | --- |
-| Linux x86-64 | `mink_0.3.1_linux_amd64.tar.gz` |
-| Linux arm64 | `mink_0.3.1_linux_arm64.tar.gz` |
-| macOS Apple silicon | `mink_0.3.1_darwin_arm64.tar.gz` |
-| macOS Intel | `mink_0.3.1_darwin_amd64.tar.gz` |
+| Linux x86-64 | `mink_0.4.0_linux_amd64.tar.gz` |
+| Linux arm64 | `mink_0.4.0_linux_arm64.tar.gz` |
+| macOS Apple silicon | `mink_0.4.0_darwin_arm64.tar.gz` |
+| macOS Intel | `mink_0.4.0_darwin_amd64.tar.gz` |
 
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
@@ -75,7 +75,7 @@ curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitcode
 mink update --check      # 只看当前版本与最新版本，不下载不写盘
 mink update              # 升到最新
 mink update --repo gitee # 指定源：github / gitee / gitcode
-mink update --version 0.3.1
+mink update --version 0.4.0
 mink update --version 0.0.9 --allow-downgrade  # 降级要显式同意
 mink update --no-backup  # 不保留旧版
 ```
@@ -895,8 +895,8 @@ SHA-256），最后 `gh release create --notes-file`。
 本地预览正文（不需要 dist 也能跑，只列安装命令并提示制品由 CI 生成）：
 
 ```sh
-scripts/release-notes.sh 0.3.1            # 用 dist/
-scripts/release-notes.sh 0.3.1 some/dir   # 指定制品目录
+scripts/release-notes.sh 0.4.0            # 用 dist/
+scripts/release-notes.sh 0.4.0 some/dir   # 指定制品目录
 ```
 
 ### 本地构建与多平台上传
@@ -904,8 +904,8 @@ scripts/release-notes.sh 0.3.1 some/dir   # 指定制品目录
 不想等 CI 时，本机交叉编译同一批制品并同时发到 GitHub 与 Gitee：
 
 ```sh
-scripts/build-release.sh 0.3.1   # 写 dist/：四个 tar.gz + checksums.txt
-scripts/upload-release.sh 0.3.1  # GitHub → Gitee → GitCode
+scripts/build-release.sh 0.4.0   # 写 dist/：四个 tar.gz + checksums.txt
+scripts/upload-release.sh 0.4.0  # GitHub → Gitee → GitCode
 ```
 
 `upload-release.sh` 从 `~/.config/gitee/credentials.yml` 取 `gitee auth` 存的令牌，用
