@@ -160,7 +160,7 @@ Unit tests don't connect to real databases, so they pass locally without Docker.
 
 ## Maintainers
 
-- [胡毅](https://github.com/hoofor) — primary maintainer
+- [eomecon](https://github.com/eomecon) — primary maintainer
 
 ## License
 

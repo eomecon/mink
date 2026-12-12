@@ -999,7 +999,7 @@ go test ./...
 
 ## Maintainers
 
-- [胡毅](https://github.com/hoofor) — 主要维护者
+- [eomecon](https://github.com/eomecon) — 主要维护者
 
 ## 许可
 
