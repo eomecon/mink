@@ -134,6 +134,7 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `tidb` | `mysql` | 4000 | TiDB |
 | `starrocks` | `mysql` | 9030 | StarRocks |
 | `surrealdb` | `surrealdb` | 8000 | SurrealDB HTTP `/sql` 端点；`--database ns/db` |
+| `redis` | `redis` | 6379 | Redis；`--command` 给命令，`--database` 是 DB 编号 0-15 |
 | `doris` | `mysql` | 9030 | Apache Doris |
 | `oceanbase` | `mysql` | 2881 | OceanBase（MySQL 模式） |
 | `databend` | `mysql` | 3307 | Databend 的 MySQL 线协议端口；`mysql` 驱动的别名 |
@@ -206,6 +207,37 @@ SurrealDB 走 HTTP：`disable`（默认）是 `http://`，`skip-verify` 是 `htt
 `--database` 一次给 namespace 和 database 两段（`ns/db`，按第一个 `/` 切）；只给 `db`
 时 namespace 用 SurrealDB 自己的默认值 `test`，也可以用 `--property ns=<ns>` 覆盖
 namespace。SurrealQL 里没有 `select 1`，所以 `datasource test` 探活用 `RETURN 1`。
+SSH 跳板机隧道同样适用：拨号地址走隧道，TLS 仍按真实主机名校验。
+
+Redis 走原生命令协议，不是 SQL。`--command` 直接给 Redis 命令（按空格拆分，支持引号包裹
+的参数，如 `SET key "value with spaces"`），一次调用一条命令；驱动声明为 `QueryOnly`，
+所有命令都按查询处理、结果恒为 `rows`，不靠 SQL 关键字猜。`datasource test` 的探活用
+`PING`。`--database` 是 Redis 的 DB 编号（0-15，默认 0），不是库名。认证只有密码：
+`--username` 不用（Redis 没有用户名概念），密码从 `--password-env` 或 `--credential` 来；
+不配置密码就是匿名访问（不再报 `missing_credential`），适合无鉴权或走受信网络的实例。
+
+Redis 的 TLS 三档，`preferred` 被拒绝：
+
+| `--tls` | 行为 |
+| --- | --- |
+| `disable` | 明文 TCP |
+| `skip-verify` | TLS，**不校验证书**（**不安全**，只在信任网络路径时用） |
+| `verify-full` | TLS，用系统根证书校验链与主机名 |
+| `preferred` | 没有等价语义（Redis 是明文或 TLS，无“服务端支持就加密”的握手），`datasource add` 在保存前返回 `invalid_argument` |
+
+`--property` 只认六个键：`dial_timeout`、`read_timeout`、`write_timeout`（Go duration）、
+`pool_size`（正整数，默认 1——mink 一次调用只开一条连接）、`pool_timeout`（Go duration）
+与 `binary_keys`（布尔，默认 false）。TLS 与身份相关的键（`tls`、`password`、`addr`、
+`db`、`username` 等）报 `controlled by mink`，别的键报 `not supported`。
+
+Redis 命令结果按返回的 Go 值形状封装：字符串 → 一列 `value`（`string`）；整数 → 一列
+`value`（`integer`）；列表/集合 → 一列 `value`（`array`），每个元素一行；哈希（`HGETALL`
+这类）→ 每个键一列、一行；`nil`（如 `GET` 不存在的键）→ 一列 `value`（`null`），值
+`null`。列表里的哈希、哈希里的列表等嵌套值输出紧凑 JSON 文本并在 `cols` 第三项标 `json`。
+整数是 `int64`，直接输出；没有浮点数。字符串默认按 UTF-8 处理，Redis 的字符串可以是任意
+字节，需要二进制时用 `--property binary_keys=true` 打开 Base64 编码（`cols` 第三项标
+`base64`）。不支持事务、Pub/Sub、Streams、Lua 脚本里的长会话、连接复用：mink 一次调用
+一条命令，不维护长连接。
 SSH 跳板机隧道同样适用：拨号地址走隧道，TLS 仍按真实主机名校验。
 
 SQL Server（TDS）的加密由 `--tls` 显式选择，四个模式都能表达，不依赖驱动的默认值
@@ -796,6 +828,10 @@ conn, err := mink.Open(ctx, mink.Spec{
   [AGENTS.md](AGENTS.md) 的 checklist。
 - SurrealDB 的 LIVE SELECT 长连接、RPC/WebSocket 协议、GraphQL 端点、参数绑定（SurrealQL
   的 `$name` 占位符）；只走 HTTP `/sql` 端点，一次一条语句。
+- Redis 的事务（`MULTI`/`EXEC`）、Pub/Sub、Streams（`XADD`/`XREAD` 等需要长连接或阻塞读的
+  命令）、连接复用与后台隧道、客户端缓存、集群与哨兵拓扑（只连单机 `Addr`）；一次调用一条
+  命令，不维护长连接。Redis 命令里含二进制键时请用 `--property binary_keys=true`，否则按
+  UTF-8 处理可能损坏数据。
 - SQL Server 的 Windows 集成认证（NTLM、Kerberos）、Azure AD 与访问令牌、Always Encrypted
   与列加密、命名实例 / SQL Browser、命名管道、共享内存、TDS 8.0 `strict` 加密、故障转移
   伙伴、多结果集（只取第一个）、存储过程的输出参数与表值参数；只走 TCP，只支持 SQL 认证。
@@ -830,6 +866,7 @@ MINK_TEST_CLICKHOUSE_DSN='clickhouse://app:secret@127.0.0.1:9000/app' go test ./
 MINK_TEST_SURREALDB_DSN='surrealdb://root:root@127.0.0.1:8000/test/app' go test ./driver/surrealdb -count=1
 MINK_TEST_MSSQL_DSN='sqlserver://app:***@127.0.0.1:1433?database=app&encrypt=disable' go test ./driver/mssql -count=1
 MINK_TEST_TRINO_DSN='http://app:***@127.0.0.1:8080/hive/default' go test ./driver/trino -count=1
+MINK_TEST_REDIS_DSN='redis://127.0.0.1:6379/0' go test ./driver/redis -count=1
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。

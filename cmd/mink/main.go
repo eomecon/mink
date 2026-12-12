@@ -15,6 +15,7 @@ import (
 	_ "github.com/eomecon/mink/driver/mssql"
 	_ "github.com/eomecon/mink/driver/mysql"
 	_ "github.com/eomecon/mink/driver/pg"
+	_ "github.com/eomecon/mink/driver/redis"
 	_ "github.com/eomecon/mink/driver/sqlite"
 	_ "github.com/eomecon/mink/driver/surrealdb"
 	_ "github.com/eomecon/mink/driver/trino"
