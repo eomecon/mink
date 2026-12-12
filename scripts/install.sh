@@ -62,6 +62,7 @@ command -v curl >/dev/null 2>&1 || die "curl is required"
 # Interactive repo selection if not specified
 if [ -z "$repo_name" ]; then
     if [ -t 0 ]; then
+        # Interactive terminal: prompt for choice
         printf 'Select download source:\n'
         printf '  1) github (default)\n'
         printf '  2) gitee (China mirror)\n'
@@ -72,6 +73,8 @@ if [ -z "$repo_name" ]; then
             *) repo_name="github" ;;
         esac
     else
+        # Non-interactive (piped): default to github, show hint
+        printf 'Using github (default). Use --repo gitee for China mirror.\n'
         repo_name="github"
     fi
 fi
