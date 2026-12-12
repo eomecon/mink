@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +60,10 @@ type App struct {
 	// os.Executable; tests point it at a temporary file instead of the binary
 	// running the test.
 	ExecutablePath string
+	// HTTPClient carries `mink update`'s region probe and downloads. Empty
+	// means http.DefaultClient; tests point it at a fake release server so no
+	// test touches the network.
+	HTTPClient *http.Client
 }
 
 // New returns an App writing to stdout and stderr.
