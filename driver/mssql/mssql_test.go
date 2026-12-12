@@ -79,6 +79,12 @@ func TestStatementClassification(t *testing.T) {
 		"DBCC CHECKDB('app')",
 		"BACKUP DATABASE app TO DISK = '/tmp/app.bak'",
 		"RECONFIGURE",
+		"INSERT INTO t(i) OUTPUT inserted.i VALUES (1)", // OUTPUT is T-SQL's RETURNING
+		"UPDATE t SET i = 2 OUTPUT inserted.i, deleted.i",
+		"DELETE FROM t OUTPUT deleted.*",
+		"MERGE INTO t USING s ON t.i = s.i WHEN MATCHED THEN UPDATE SET i = s.i OUTPUT $action, inserted.*, deleted.*",
+		"BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH",
+		"BEGIN SELECT 1 END",
 	}
 	writes := []string{
 		"CREATE TABLE t(i int)",
@@ -87,16 +93,14 @@ func TestStatementClassification(t *testing.T) {
 		"ALTER TABLE t ADD c int",
 		"DROP TABLE t",
 		"TRUNCATE TABLE t",
-		"INSERT INTO t(i) OUTPUT inserted.i VALUES (1)", // OUTPUT is T-SQL's RETURNING
 		"UPDATE t SET i = 2",
 		"DELETE FROM t",
 		"MERGE INTO t USING s ON t.i = s.i WHEN MATCHED THEN UPDATE SET i = s.i",
 		"SET NOCOUNT ON",
 		"USE master",
 		"DECLARE @i int = 1",
-		"BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH", // BEGIN reads as a transaction
-		"BEGIN SELECT 1 END",
 		"BEGIN TRANSACTION",
+		"BEGIN TRAN",
 		"COMMIT",
 		"ROLLBACK",
 		"GRANT SELECT ON t TO app",

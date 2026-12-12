@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布
+
+- 修复 SQL Server 的语句分类：`BEGIN ... END` 块（含 `BEGIN TRY`）不再被当成写语句，
+  `INSERT`/`UPDATE`/`DELETE`/`MERGE` 的 `OUTPUT` 子句按 `RETURNING` 处理，结果集不再丢弃。
+
 ## 0.3.0 - 2026-12-12
 
 - 新增 SQL Server 驱动 `driver/mssql`（`github.com/microsoft/go-mssqldb` v1.12.0，TDS 协议）：

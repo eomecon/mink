@@ -461,11 +461,10 @@ mink sql execute --datasource local --command 'select name, value from metrics'
   上先执行过 `SET NOCOUNT ON`，之后的写语句 `count` 是 0，不代表没写入。
 - **SQL Server 的语句分类有已知限制**：mink 在连库之前按首关键字决定走查询还是执行，
   被判成写语句的结果集会被丢弃，`count` 是服务端 DONE 计数的累加。`EXEC`/`EXECUTE`、
-  `IF`、`PRINT`、`DBCC`、`WITH ... SELECT` 都走查询，行不丢；`BEGIN ... END`（含
-  `BEGIN TRY`）和 `DECLARE ... SELECT` 开头的会丢；`INSERT`/`UPDATE`/`DELETE`/`MERGE`
-  的 `OUTPUT` 子句是 T-SQL 的 `RETURNING`，但核心只认 `RETURNING` 关键字，`OUTPUT` 的
-  结果集同样被丢。要看这些输出，用 `OUTPUT INTO` 写进表或变量后再 `SELECT`。`GO` 是
-  客户端工具的批分隔符，不是 T-SQL，不要写进 `--command`。
+  `IF`、`PRINT`、`DBCC`、`WITH ... SELECT`、`BEGIN ... END`（含 `BEGIN TRY`）都走查询，
+  行不丢；`BEGIN TRANSACTION` / `BEGIN TRAN` 走写；`INSERT`/`UPDATE`/`DELETE`/`MERGE`
+  的 `OUTPUT` 子句按 `RETURNING` 处理，结果集不丢；`DECLARE ... SELECT` 开头的会丢，
+  用 `SELECT` 开头即可。`GO` 是客户端工具的批分隔符，不是 T-SQL，不要写进 `--command`。
 - **Trino 的时间按类型成形**：`date` → `YYYY-MM-DD`；`timestamp(p)` 是无时区挂钟时间 →
   `YYYY-MM-DDTHH:MM:SS[.frac]`，**不加 `Z`**；`timestamp(p) with time zone` 是瞬时 → UTC
   加 `Z`；`time(p)` → `HH:MM:SS[.frac]`，`time(p) with time zone` 保留钟面与数值偏移
