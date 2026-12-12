@@ -1,8 +1,8 @@
 # mink
 
 面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
-ClickHouse、MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、Doris、
-OceanBase）与 PostgreSQL 协议家族（PostgreSQL、CockroachDB、YugabyteDB）。
+ClickHouse、SurrealDB、MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、
+Doris、OceanBase）与 PostgreSQL 协议家族（PostgreSQL、CockroachDB、YugabyteDB）。
 
 mink 的消费者是 agent，不是人。所以 `--help` 和输出格式优先于人类手感：每次运行在
 stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，进程退出码等于
@@ -101,6 +101,7 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `greatsql` | `mysql` | 3306 | GreatSQL |
 | `tidb` | `mysql` | 4000 | TiDB |
 | `starrocks` | `mysql` | 9030 | StarRocks |
+| `surrealdb` | `surrealdb` | 8000 | SurrealDB HTTP `/sql` 端点；`--database ns/db` |
 | `doris` | `mysql` | 9030 | Apache Doris |
 | `oceanbase` | `mysql` | 2881 | OceanBase（MySQL 模式） |
 | `postgres` | `postgres` | 5432 | PostgreSQL |
@@ -139,10 +140,19 @@ ClickHouse 的 TLS 只有开和关：`disable` → 不加密；`verify-full` →
 驱动显式返回 `invalid_argument`，不会静默降级成明文；`datasource add` 也会在保存前
 拒绝它。
 
+SurrealDB 走 HTTP：`disable`（默认）是 `http://`，`skip-verify` 是 `https://` 但不校验
+证书（**不安全**，同样只在信任网络路径时用），`verify-full` 是 `https://` 并校验证书链
+与主机名。它同样没有 `preferred` 的等价语义，`datasource add` 会在保存前拒绝。
+`--database` 一次给 namespace 和 database 两段（`ns/db`，按第一个 `/` 切）；只给 `db`
+时 namespace 用 SurrealDB 自己的默认值 `test`，也可以用 `--property ns=<ns>` 覆盖
+namespace。SurrealQL 里没有 `select 1`，所以 `datasource test` 探活用 `RETURN 1`。
+SSH 跳板机隧道同样适用：拨号地址走隧道，TLS 仍按真实主机名校验。
+
 本机没有 Docker 也能开发：单元测试不连真实服务器；只有设置了 `MINK_TEST_MYSQL_DSN`
 时 `driver/mysql` 的集成测试才运行，只有设置了 `MINK_TEST_PG_DSN` 时 `driver/pg`
 的集成测试才运行，只有设置了 `MINK_TEST_CLICKHOUSE_DSN` 时 `driver/clickhouse` 的
 集成测试才运行，只有设置了 `MINK_TEST_SSH_TARGET` 时 SSH 隧道的 gated 集成测试才运行，
+只有设置了 `MINK_TEST_SURREALDB_DSN` 时 `driver/surrealdb` 的集成测试才运行，
 否则 `t.Skip`。隧道本身有一条默认就跑的进程内测试：测试进程里起一个最小 SSH 服务端
 （含 `direct-tcpip` 转发）和一个 echo 服务，走真实字节往返，不需要 Docker 或跳板机。
 
@@ -174,6 +184,11 @@ mink datasource add --name pg --type postgres --host 127.0.0.1 \
 export CH_PASSWORD='...'
 mink datasource add --name ch --type clickhouse --host 127.0.0.1 \
   --username default --password-env CH_PASSWORD --database app --tls verify-full
+
+# 1e. 保存一个 SurrealDB 数据源；--database 给 namespace/database
+export SURREAL_PASSWORD='...'
+mink datasource add --name surreal --type surrealdb --host 127.0.0.1 \
+  --username root --password-env SURREAL_PASSWORD --database test/app
 
 # 2. 一次运行里按序建表、写入；出错就停，不重放
 mink sql execute --datasource local \
@@ -315,6 +330,26 @@ mink sql execute --datasource local --command 'select name, value from metrics'
 - **ClickHouse 的 `count` 可能为 0**：驱动对 INSERT 不一定报告 affected rows，mink 取
   驱动给的值，取不到时是 `0`。`count: 0` 不代表没写入，判断写入结果要看 `success` 或
   另跑一条查询。
+- **SurrealDB 的列是并集**：一条 SurrealQL 可能返回若干文档，而文档字段逐行不同
+  （schema-free）。列 = 该语句所有返回对象的 key **并集**，顺序按首次出现；某行没有这个
+  key 时值是 JSON `null`，不会错位。列类型名是粗粒度 JSON 形状标签：
+  `object`/`array`/`number`/`string`/`boolean`；没有任何一行能提供类型的列（全为 `null`）
+  标 `any`。空结果没有列可推断，`cols` 是空数组。
+- **SurrealDB 的数值是原文**：整数是 64 位，驱动解码响应时用 `json.Decoder.UseNumber()`，
+  `9223372036854775807` 与 `1.25` 都按字符串原样输出，不经过 `float64`（不会变成
+  `9.223372036854776e+18`）。嵌套结构里的数字同样保留原文。
+- **SurrealDB 的嵌套值是 JSON 文本**：对象与数组输出紧凑 JSON（`json.Marshal`），`cols`
+  第三项标 `json`；`null` 保持 JSON `null`，全为 `null` 的列第三项为空。
+- **SurrealDB 的每条语句都返回结果集**：SurrealQL 没有 SQL 语义，`INFO FOR DB`、
+  `RETURN 1`、`DEFINE ...`、`CREATE ...` 都可能带回文档。驱动声明 `QueryOnly`，所以
+  `outcome` 恒为 `rows`，不会因为按关键字猜成写语句而把结果丢掉。标量结果（`RETURN 1`）
+  包成单行单列，列名 `value`；`SELECT VALUE ...` 这类值列表也是单列 `value`。
+- **SurrealDB 的 `count` 是返回的行数**：写语句只有在带 `RETURN` 时才有返回文档，其余是
+  空数组，所以 `count` 不是受影响行数；`count: 0` 不代表没写入，判断依据是 `success`。
+- **SurrealDB 的连接错误**：HTTP 401/403 是 `connect_failed` 且 message 点名认证失败，
+  HTTP 5xx 与网络错误同样是 `connect_failed`——连库时会先发一条 `RETURN 1` 探活，认证和
+  连通性在第一条语句之前就已经确认。语句自身的 `ERR` 仍是 `statement_failed`，message
+  是服务端原文。
 - **二进制列输出 Base64**，并把编码写进 `cols` 的第三项：`["blob_col", "BLOB", "base64"]`。
   `BLOB`/`BINARY`/`BIT`/`BYTEA` 都算二进制；非二进制列第三项是空串。嵌套类型的标记是
   `json`，不是 `base64`。
@@ -589,6 +624,8 @@ conn, err := mink.Open(ctx, mink.Spec{
 - ClickHouse 的批量插入、`INSERT ... FORMAT` 原生格式、分布式表与集群管理命令；
   DuckDB 等其它协议的驱动。驱动扩展点已经就位，新增驱动的步骤见
   [AGENTS.md](AGENTS.md) 的 checklist。
+- SurrealDB 的 LIVE SELECT 长连接、RPC/WebSocket 协议、GraphQL 端点、参数绑定（SurrealQL
+  的 `$name` 占位符）；只走 HTTP `/sql` 端点，一次一条语句。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
 - 系统钥匙串（macOS Keychain、libsecret、wincred）、TUI 交互向导、密钥轮换自动化。
@@ -610,8 +647,9 @@ go test ./...
 
 ```sh
 MINK_TEST_MYSQL_DSN='app:secret@tcp(127.0.0.1:3306)/app?tls=skip-verify' go test ./driver/mysql -count=1
-MINK_TEST_PG_DSN='postgres://app:secret@127.0.0.1:5432/app?sslmode=disable' go test ./driver/pg -count=1
+MINK_TEST_PG_DSN='postgres://app:***@127.0.0.1:5432/app?sslmode=disable' go test ./driver/pg -count=1
 MINK_TEST_CLICKHOUSE_DSN='clickhouse://app:secret@127.0.0.1:9000/app' go test ./driver/clickhouse -count=1
+MINK_TEST_SURREALDB_DSN='surrealdb://root:root@127.0.0.1:8000/test/app' go test ./driver/surrealdb -count=1
 ```
 
 约定见 [AGENTS.md](AGENTS.md)。

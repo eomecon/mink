@@ -135,6 +135,7 @@ func TestTypeCatalog(t *testing.T) {
 		{"greatsql", "mysql", 3306, datasource.KindNetwork},
 		{"tidb", "mysql", 4000, datasource.KindNetwork},
 		{"starrocks", "mysql", 9030, datasource.KindNetwork},
+		{"surrealdb", "surrealdb", 8000, datasource.KindNetwork},
 		{"doris", "mysql", 9030, datasource.KindNetwork},
 		{"oceanbase", "mysql", 2881, datasource.KindNetwork},
 		{"postgres", "postgres", 5432, datasource.KindNetwork},
@@ -167,7 +168,7 @@ func TestTypeCatalog(t *testing.T) {
 		t.Errorf("TypeNames = %v, want %d entries", names, len(cases))
 	}
 	help := datasource.TypeHelp()
-	for _, want := range []string{"clickhouse (9000)", "mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "postgres (5432)", "cockroachdb (5432)", "yugabytedb (5433)", "sqlite (file)"} {
+	for _, want := range []string{"clickhouse (9000)", "mysql (3306)", "tidb (4000)", "starrocks (9030)", "oceanbase (2881)", "postgres (5432)", "cockroachdb (5432)", "yugabytedb (5433)", "sqlite (file)", "surrealdb (8000)"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("TypeHelp = %q, missing %q", help, want)
 		}

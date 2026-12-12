@@ -238,9 +238,10 @@ func (a *App) datasourceAddCmd() *cobra.Command {
 
 File types (sqlite, sqlite3) need --path; relative paths are resolved to
 absolute ones so later runs from another directory still reach the same file.
-Network types (the MySQL and PostgreSQL protocol families, and ClickHouse) need
---host and take --port, --username, --credential, --password-env, --database,
---tls, --ssh-* and --property.
+Network types (the MySQL and PostgreSQL protocol families, ClickHouse and
+document engines that answer per statement) need --host and take --port,
+--username, --credential, --password-env, --database, --tls, --ssh-* and
+--property. A namespaced engine writes both names into --database as ns/db.
 
 A jump host is described either by --ssh <alias>, which reuses the HostName,
 Port, User, IdentityFile and ProxyJump of a ~/.ssh/config Host block, or by the
@@ -343,7 +344,7 @@ read only when connecting.`,
 	cmd.Flags().StringVar(&username, "username", "", "user name (network types)")
 	cmd.Flags().StringVar(&credentialRef, "credential", "", "saved credential name or id; the password itself is never stored")
 	cmd.Flags().StringVar(&passwordEnv, "password-env", "", "environment variable that holds the password; the password itself is never stored")
-	cmd.Flags().StringVar(&database, "database", "", "database (schema) name (network types)")
+	cmd.Flags().StringVar(&database, "database", "", "database (schema) name; a namespaced engine takes it as ns/db, and only db means the engine's default namespace")
 	cmd.Flags().StringVar(&tlsMode, "tls", "", "TLS mode, one of: "+strings.Join(mink.TLSModes(), ", ")+" (default "+mink.DefaultTLS+")")
 	cmd.Flags().StringVar(&sshAlias, "ssh", "", "ssh config Host alias; when set, HostName/Port/User/IdentityFile/ProxyJump come from it")
 	cmd.Flags().StringVar(&sshHost, "ssh-host", "", "jump host name or address; overrides the alias HostName")
@@ -452,17 +453,29 @@ func (a *App) datasourceRemoveCmd() *cobra.Command {
 	}
 }
 
+// probeStatement is the statement `datasource test` runs. The driver supplies
+// it: an engine whose language has no "select 1" names its own probe, and the
+// CLI never has to know which engine that is.
+func probeStatement(driver string) string {
+	if d, ok := mink.DriverFor(driver); ok && strings.TrimSpace(d.Probe) != "" {
+		return d.Probe
+	}
+	return "select 1"
+}
+
 func (a *App) datasourceTestCmd() *cobra.Command {
 	const use = "test"
 	var credentialRef string
 	cmd := &cobra.Command{
 		Use:   use + " <name|uuid>",
 		Short: "Open a data source and run one statement",
-		Long: `Open the data source, run "select 1", and report whether it answered. A failure
-		is a normal envelope: code connect_failed for the driver, or code ssh_tunnel_failed
-		with the tunnel stage when a jump host cannot be reached.
+		Long: `Open the data source, run one probe statement, and report whether it answered. A
+probe is "select 1" unless the driver names its own (a language without that
+statement, or one that answers with documents instead of a row). A failure is a
+normal envelope: code connect_failed for the driver, or code ssh_tunnel_failed
+with the tunnel stage when a jump host cannot be reached.
 
---credential overrides the data source's own credential for this run only.`,
+--credential «redacted-secret» the data source's own credential for this run only.`,
 		Example: `  mink datasource test local
   mink datasource test scratch
   mink datasource test app --credential prod-app`,
@@ -490,7 +503,7 @@ func (a *App) datasourceTestCmd() *cobra.Command {
 				return a.failConnect(ds, err)
 			}
 			defer conn.Close()
-			batch, err := conn.Exec(ctx, []mink.Stmt{{SQL: "select 1"}}, mink.Opts{})
+			batch, err := conn.Exec(ctx, []mink.Stmt{{SQL: probeStatement(spec.Driver)}}, mink.Opts{})
 			if err != nil {
 				return a.fail(output.CodeConnect, fmt.Sprintf("datasource %q: %v", ds.Name, err))
 			}

@@ -80,6 +80,8 @@ var types = []Type{
 	{Name: "sqlite", Driver: "sqlite", Kind: KindFile},
 	{Name: "sqlite3", Driver: "sqlite3", Kind: KindFile},
 	{Name: "starrocks", Driver: "mysql", Kind: KindNetwork, DefaultPort: 9030},
+	{Name: "surrealdb", Driver: "surrealdb", Kind: KindNetwork, DefaultPort: 8000,
+		TLSModes: []string{mink.TLSDisable, mink.TLSSkipVerify, mink.TLSVerifyFull}},
 	{Name: "tidb", Driver: "mysql", Kind: KindNetwork, DefaultPort: 4000},
 	{Name: "yb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5433},
 	{Name: "yugabyte", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5433},

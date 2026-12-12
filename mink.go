@@ -184,6 +184,15 @@ type Driver struct {
 	// ValueShape carries the driver's value-shaping rules. Embedding it keeps
 	// Driver{TimeHint: ...} literals readable.
 	ValueShape
+	// QueryOnly marks a driver whose language cannot be classified by leading
+	// keyword. Every statement then runs through the query path and is
+	// reported as OutcomeRows. Without it, a statement such as SurrealQL's
+	// INFO FOR DB or RETURN 1 would be guessed as a write and its rows lost.
+	QueryOnly bool
+	// Probe is the statement `datasource test` runs to prove a connection.
+	// Empty means "select 1"; an engine whose language has no such statement
+	// names its own (SurrealQL uses RETURN 1).
+	Probe string
 }
 
 var (
@@ -207,7 +216,7 @@ func Register(d Driver) {
 	if _, ok := drivers[typ]; ok {
 		panic("mink: driver " + typ + " registered twice")
 	}
-	drivers[typ] = Driver{Type: typ, Open: d.Open, ValueShape: d.ValueShape}
+	drivers[typ] = Driver{Type: typ, Open: d.Open, ValueShape: d.ValueShape, QueryOnly: d.QueryOnly, Probe: d.Probe}
 }
 
 // Drivers returns the registered driver types, sorted.
@@ -304,10 +313,11 @@ type Batch struct {
 // underlying connection, which keeps :memory: databases stable across
 // statements.
 type Conn struct {
-	driver string
-	shape  ValueShape
-	db     *sql.DB
-	tunnel *Tunnel
+	driver    string
+	shape     ValueShape
+	queryOnly bool
+	db        *sql.DB
+	tunnel    *Tunnel
 
 	mu     sync.Mutex
 	closed bool
@@ -358,7 +368,7 @@ func Open(ctx context.Context, spec Spec) (*Conn, error) {
 		}
 		return nil, fmt.Errorf("mink: open %s: %w", d.Type, err)
 	}
-	return &Conn{driver: d.Type, shape: d.ValueShape, db: db, tunnel: tunnel}, nil
+	return &Conn{driver: d.Type, shape: d.ValueShape, queryOnly: d.QueryOnly, db: db, tunnel: tunnel}, nil
 }
 
 // Driver reports the resolved driver type.
@@ -435,13 +445,17 @@ func (c *Conn) Exec(ctx context.Context, stmts []Stmt, opts Opts) (Batch, error)
 }
 
 // execStmt runs one statement and classifies the result.
+//
+// A QueryOnly driver never consults IsQuery: its language has keywords the
+// SQL heuristic misreads (SurrealQL's INFO, DEFINE and RETURN), and guessing a
+// result-producing statement as a write would discard its rows.
 func (c *Conn) execStmt(ctx context.Context, stmt Stmt, limit int) Result {
 	res := Result{
 		Stmt: stmt.SQL,
 		Cols: make([][3]string, 0),
 		Rows: make([][]any, 0),
 	}
-	if IsQuery(stmt.SQL) {
+	if c.queryOnly || IsQuery(stmt.SQL) {
 		res.Outcome = OutcomeRows
 		if err := c.query(ctx, stmt, &res, limit); err != nil {
 			return failedResult(stmt.SQL, err)

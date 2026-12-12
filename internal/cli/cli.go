@@ -200,8 +200,8 @@ func (a *App) root() *cobra.Command {
 stdout. Progress, warnings and hints go to stderr, so a caller can pipe stdout
 straight into a JSON parser.
 
-SQLite files, ClickHouse, the MySQL protocol family and the PostgreSQL protocol
-family are supported. ` + "`datasource`" + ` manages saved data sources, ` + "`credential`" + ` manages
+SQLite files, ClickHouse, the MySQL protocol family, the PostgreSQL protocol
+family and document engines that answer per statement are supported. ` + "`datasource`" + ` manages saved data sources, ` + "`credential`" + ` manages
 encrypted passwords, ` + "`sql execute`" + ` runs statements in order and stops at the first
 failure.`,
 		Example: `  mink version
