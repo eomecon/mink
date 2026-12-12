@@ -1,5 +1,7 @@
 # mink
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
 ClickHouse、SurrealDB、Trino、SQL Server（含 Azure SQL），以及两个线协议家族：MySQL 协议
 （MySQL、MariaDB、TiDB、Databend、SingleStore 等）与 PostgreSQL 协议（PostgreSQL、
