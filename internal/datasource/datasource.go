@@ -96,6 +96,8 @@ var types = []Type{
 		TLSModes: []string{mink.TLSDisable, mink.TLSSkipVerify, mink.TLSVerifyFull}},
 	{Name: "tidb", Driver: "mysql", Kind: KindNetwork, DefaultPort: 4000},
 	{Name: "timescaledb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5432},
+	{Name: "trino", Driver: "trino", Kind: KindNetwork, DefaultPort: 8080,
+		TLSModes: []string{mink.TLSDisable, mink.TLSSkipVerify, mink.TLSVerifyFull}},
 	{Name: "vitess", Driver: "mysql", Kind: KindNetwork, DefaultPort: 15306},
 	{Name: "yb", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5433},
 	{Name: "yugabyte", Driver: "postgres", Kind: KindNetwork, DefaultPort: 5433},

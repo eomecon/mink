@@ -17,6 +17,7 @@ import (
 	_ "github.com/eomecon/mink/driver/pg"
 	_ "github.com/eomecon/mink/driver/sqlite"
 	_ "github.com/eomecon/mink/driver/surrealdb"
+	_ "github.com/eomecon/mink/driver/trino"
 )
 
 func main() {

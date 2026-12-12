@@ -12,10 +12,11 @@ go test ./...
 
 - Go 版本下限由 `go.mod` 的 `go` 指令决定（目前 1.27，`modernc.org/sqlite`
   自身要求 1.26）；不要为了用新语法随手抬高它。
-- 直接依赖只有十个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
+- 直接依赖只有十一个：`github.com/spf13/cobra`、`github.com/spf13/pflag`、
   `modernc.org/sqlite`、`github.com/go-sql-driver/mysql`、
   `github.com/ClickHouse/clickhouse-go/v2`、`github.com/jackc/pgx/v5`、
   `github.com/microsoft/go-mssqldb`（TDS 协议）、
+  `github.com/trinodb/trino-go-client`（Trino HTTP 客户端协议）、
   `golang.org/x/term`（隐藏输入）、`golang.org/x/crypto`（SSH）与
   `github.com/kevinburke/ssh_config`（ssh config 解析）。加新依赖前先问：能不能用
   标准库做。
@@ -37,6 +38,7 @@ go test ./...
 | `driver/clickhouse` | ClickHouse 驱动的注册（`TimeHintUTC` + `DateTypes` + 嵌套类型判定）与连接配置（native / HTTP 协议切换、TLS 开关、settings 透传） |
 | `driver/surrealdb` | SurrealDB 驱动的注册（`QueryOnly` + `Probe` + 嵌套类型判定）与 HTTP `/sql` 端点实现（`database/sql` 的 `Connector`/`Conn`/`Rows`，用标准库 `net/http`，不引 SDK） |
 | `driver/mssql` | SQL Server（TDS 协议）驱动的注册与连接配置（`msdsn.Config` + `NewConnectorConfig`、加密与证书校验映射、只允许 SQL 认证、四个白名单 property、隧道拨号器），以及在值到达核心之前把驱动形状转成规范 Go 值的 Connector/Conn/Stmt/Rows 包装；服务 mssql、sqlserver 两个类型名 |
+| `driver/trino` | Trino（HTTP 客户端协议）驱动的注册与连接配置（`trino.Config` + `NewConnector`、`catalog/schema` 拆分、三档 TLS 与拒绝 `preferred`、六个白名单 property、自建 `http.Client` 以控制代理与隧道拨号、`RequestRetryMaxAttempts=1`），以及把 `TIME`/`ROW` 等驱动形状转成规范值的 Connector/Conn/Stmt/Rows 包装 |
 | `internal/datasource` | `~/.mink/datasources.json` 的读写（0600、2 空格缩进、原子替换）、类型目录与默认端口、每类型可用的 TLS 模式、连接参数校验、密码环境变量解析 |
 | `internal/credential` | `~/.mink/credentials.json` 与 `~/.mink/key`：AES-256-GCM 加解密、AAD 绑定、主密钥解析（`MINK_MASTER_KEY` 优先）、默认凭据互斥、密码解析优先级；不 import `datasource`，调用方传中性的 `Resolve(Request)` |
 | `internal/output` | 输出契约：信封结构、JSON 编码、错误码 |
@@ -142,8 +144,13 @@ go test ./...
    `SetMaxIdleConns(1)` / `SetConnMaxLifetime(0)`。MySQL 用 `sql.Open`；PostgreSQL 用
    `pgx.ParseConfig` + `stdlib.OpenDB(*cfg)`；ClickHouse 用 `clickhouse.OpenDB(*Options)`，
    避免 DSN 二次解析；SQL Server 用 `mssql.NewConnectorConfig(cfg)` + `sql.OpenDB`，
-   不拼连接串（连接串会把密码拼进去，再被上游解析一遍）。
+   不拼连接串（连接串会把密码拼进去，再被上游解析一遍）。Trino 用
+   `trino.NewConnector(cfg)` + `sql.OpenDB`，并自建 `*http.Client`（代理与隧道拨号只能从
+   `Spec` 来）。
    形状规则（`ValueShape`）提成包级导出变量，测试与注册共用一份。
+   包装 `driver.Conn` 时探活方法必须叫 `Ping(ctx) error`（`driver.Pinger` 的签名）；
+   写成 `PingContext` 会静默失去 pinger，`Open` 里的 `db.PingContext` 变成空操作，
+   连接失败要等第一条语句才暴露。
 2. **DSN / 配置与 TLS 映射**：连接串构造、协议切换、TLS 映射、非法组合报错都留在
    `driver/<engine>`；通用代码只认 `mink.Spec` 的字段和 `mink.TLS*` 常量。驱动必须
    拒绝自己表达不了的 TLS 模式，不许静默降级。PostgreSQL 的 `skip-verify` 映射成
