@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/eomecon/mink"
 	"github.com/eomecon/mink/internal/datasource"
 )
 
@@ -147,6 +149,18 @@ func TestTypeCatalog(t *testing.T) {
 		{"yugabyte", "postgres", 5433, datasource.KindNetwork},
 		{"yugabytedb", "postgres", 5433, datasource.KindNetwork},
 		{"yb", "postgres", 5433, datasource.KindNetwork},
+		{"timescaledb", "postgres", 5432, datasource.KindNetwork},
+		{"greenplum", "postgres", 5432, datasource.KindNetwork},
+		{"gaussdb", "postgres", 8000, datasource.KindNetwork},
+		{"hologres", "postgres", 80, datasource.KindNetwork},
+		{"pgvector", "postgres", 5432, datasource.KindNetwork},
+		{"redshift", "postgres", 5439, datasource.KindNetwork},
+		{"questdb", "postgres", 8812, datasource.KindNetwork},
+		{"polardb-pg", "postgres", 5432, datasource.KindNetwork},
+		{"databend", "mysql", 3307, datasource.KindNetwork},
+		{"singlestore", "mysql", 3306, datasource.KindNetwork},
+		{"vitess", "mysql", 15306, datasource.KindNetwork},
+		{"polardb", "mysql", 3306, datasource.KindNetwork},
 		{"sqlite", "sqlite", 0, datasource.KindFile},
 		{"sqlite3", "sqlite3", 0, datasource.KindFile},
 	}
@@ -172,6 +186,88 @@ func TestTypeCatalog(t *testing.T) {
 		if !strings.Contains(help, want) {
 			t.Errorf("TypeHelp = %q, missing %q", help, want)
 		}
+	}
+	for _, want := range []string{"gaussdb (8000)", "hologres (80)", "polardb-pg (5432)", "questdb (8812)", "redshift (5439)", "databend (3307)", "vitess (15306)"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("TypeHelp = %q, missing %q", help, want)
+		}
+	}
+}
+
+// TestTypeCatalogIsSortedByName keeps the catalogue in the order the help text
+// and the "known types" error message show it in.
+func TestTypeCatalogIsSortedByName(t *testing.T) {
+	if names := datasource.TypeNames(); !sort.StringsAreSorted(names) {
+		t.Errorf("TypeNames is not sorted: %v", names)
+	}
+	for _, typ := range datasource.Types() {
+		switch typ.Kind {
+		case datasource.KindFile:
+			if typ.DefaultPort != 0 {
+				t.Errorf("%s: file type has default port %d", typ.Name, typ.DefaultPort)
+			}
+		case datasource.KindNetwork:
+			if typ.DefaultPort < 1 || typ.DefaultPort > 65535 {
+				t.Errorf("%s: default port %d is out of range", typ.Name, typ.DefaultPort)
+			}
+		}
+	}
+}
+
+// TestProtocolAliasesShareDriver pins the first alias tier: each name resolves
+// to the driver of the wire protocol it speaks, and none of them narrows the
+// TLS modes, because the driver's TLS capability did not change.
+func TestProtocolAliasesShareDriver(t *testing.T) {
+	cases := []struct {
+		name   string
+		driver string
+	}{
+		{"timescaledb", "postgres"},
+		{"greenplum", "postgres"},
+		{"gaussdb", "postgres"},
+		{"hologres", "postgres"},
+		{"pgvector", "postgres"},
+		{"redshift", "postgres"},
+		{"questdb", "postgres"},
+		{"polardb-pg", "postgres"},
+		{"databend", "mysql"},
+		{"singlestore", "mysql"},
+		{"vitess", "mysql"},
+		{"polardb", "mysql"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			typ, ok := datasource.LookupType(tc.name)
+			if !ok {
+				t.Fatalf("%s is not in the catalogue", tc.name)
+			}
+			if typ.Driver != tc.driver {
+				t.Errorf("driver = %q, want %q", typ.Driver, tc.driver)
+			}
+			if typ.Kind != datasource.KindNetwork {
+				t.Errorf("kind = %q, want network", typ.Kind)
+			}
+			if typ.TLSModes != nil {
+				t.Errorf("TLSModes = %v, want nil (the full mink.TLSModes set)", typ.TLSModes)
+			}
+			// Every generic mode must be storable: narrowing belongs to a
+			// driver that cannot express a mode, not to a protocol alias.
+			for _, mode := range mink.TLSModes() {
+				store, _ := newStore(t)
+				ds, err := store.Add(datasource.Spec{
+					Name: "app",
+					Type: tc.name,
+					Host: "db.internal",
+					TLS:  mode,
+				})
+				if err != nil {
+					t.Fatalf("add with tls %q: %v", mode, err)
+				}
+				if ds.Port != typ.DefaultPort {
+					t.Errorf("port = %d, want the type default %d", ds.Port, typ.DefaultPort)
+				}
+			}
+		})
 	}
 }
 

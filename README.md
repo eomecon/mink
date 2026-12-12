@@ -1,8 +1,9 @@
 # mink
 
 面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
-ClickHouse、SurrealDB、MySQL 协议家族（MySQL、MariaDB、TiDB、GreatSQL、StarRocks、
-Doris、OceanBase）与 PostgreSQL 协议家族（PostgreSQL、CockroachDB、YugabyteDB）。
+ClickHouse、SurrealDB，以及两个线协议家族：MySQL 协议（MySQL、MariaDB、TiDB、Databend、
+SingleStore 等）与 PostgreSQL 协议（PostgreSQL、CockroachDB、TimescaleDB、Redshift 等）。
+完整的类型列表与默认端口见[支持矩阵](#支持矩阵)。
 
 mink 的消费者是 agent，不是人。所以 `--help` 和输出格式优先于人类手感：每次运行在
 stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，进程退出码等于
@@ -104,9 +105,21 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `surrealdb` | `surrealdb` | 8000 | SurrealDB HTTP `/sql` 端点；`--database ns/db` |
 | `doris` | `mysql` | 9030 | Apache Doris |
 | `oceanbase` | `mysql` | 2881 | OceanBase（MySQL 模式） |
+| `databend` | `mysql` | 3307 | Databend 的 MySQL 线协议端口；`mysql` 驱动的别名 |
+| `singlestore` | `mysql` | 3306 | SingleStore；`mysql` 驱动的别名 |
+| `vitess` | `mysql` | 15306 | Vitess，连 vtgate 的 MySQL 协议端口；`mysql` 驱动的别名 |
+| `polardb` | `mysql` | 3306 | PolarDB MySQL 版；`mysql` 驱动的别名 |
 | `postgres` | `postgres` | 5432 | PostgreSQL |
 | `postgresql` | `postgres` | 5432 | `postgres` 的别名 |
 | `pgsql` | `postgres` | 5432 | `postgres` 的别名 |
+| `pgvector` | `postgres` | 5432 | 装了 pgvector 扩展的 PostgreSQL；`postgres` 驱动的别名 |
+| `timescaledb` | `postgres` | 5432 | TimescaleDB；`postgres` 驱动的别名 |
+| `greenplum` | `postgres` | 5432 | Greenplum；`postgres` 驱动的别名 |
+| `gaussdb` | `postgres` | 8000 | GaussDB（华为云实例默认端口 8000，不是 5432）；`postgres` 驱动的别名 |
+| `hologres` | `postgres` | 80 | Hologres（阿里云实例端口 80，不是 5432）；`postgres` 驱动的别名 |
+| `redshift` | `postgres` | 5439 | Amazon Redshift；`postgres` 驱动的别名 |
+| `questdb` | `postgres` | 8812 | QuestDB 的 PostgreSQL 线协议端口；`postgres` 驱动的别名 |
+| `polardb-pg` | `postgres` | 5432 | PolarDB PostgreSQL 版；`postgres` 驱动的别名 |
 | `cockroach` | `postgres` | 5432 | CockroachDB |
 | `cockroachdb` | `postgres` | 5432 | `cockroach` 的别名 |
 | `crdb` | `postgres` | 5432 | `cockroach` 的别名 |
@@ -115,6 +128,13 @@ go install github.com/eomecon/mink/cmd/mink@latest
 | `yb` | `postgres` | 5433 | `yugabyte` 的别名 |
 | `sqlite` | `sqlite` | — | 本地文件 |
 | `sqlite3` | `sqlite3` | — | `sqlite` 的别名 |
+
+标了「驱动别名」的行没有自己的驱动，只是把 `--type` 映射到所属线协议的驱动和一个默认
+端口。mink 只保证线协议这一层：TLS 模式按所属驱动映射（见下文），不因为这些名字收窄；
+引擎私有的认证握手、类型和 SQL 方言不做适配，服务端是否在默认端口上接受 TLS 也由
+服务本身决定。GaussDB 默认的 SHA256 认证握手不属于 PostgreSQL 协议，`postgres` 驱动不会
+做这个握手；要连 GaussDB，按 openGauss 驱动文档的做法，把 `password_encryption_type`
+设为 0（md5）、`pg_hba.conf` 用 md5，再重设账号密码。这一条没有对着真实 GaussDB 实测。
 
 凭证有两种来源：`--credential prod-app` 指向 `~/.mink/credentials.json` 里加密保存的
 凭据，或 `--password-env APP_DB_PASSWORD` 只存变量名、连接时读环境变量。密码本身
@@ -175,7 +195,8 @@ mink datasource add --name app2 --type mysql --host 127.0.0.1 \
 # 1b3. 已有 password_env 的数据源可以一次性迁移到凭据，变量名保留
 mink credential import-env app
 
-# 1c. 保存一个 PostgreSQL 家族数据源；YugabyteDB 用 --type yugabyte（默认 5433）
+# 1c. 保存一个 PostgreSQL 家族数据源；同协议的库换 --type 即可，默认端口跟着类型走
+#     （--type yugabyte 是 5433，--type redshift 是 5439，--type hologres 是 80）
 export PG_PASSWORD='...'
 mink datasource add --name pg --type postgres --host 127.0.0.1 \
   --username app --password-env PG_PASSWORD --database app --tls verify-full
@@ -626,6 +647,8 @@ conn, err := mink.Open(ctx, mink.Spec{
   [AGENTS.md](AGENTS.md) 的 checklist。
 - SurrealDB 的 LIVE SELECT 长连接、RPC/WebSocket 协议、GraphQL 端点、参数绑定（SurrealQL
   的 `$name` 占位符）；只走 HTTP `/sql` 端点，一次一条语句。
+- 协议别名的引擎特有适配：GaussDB 的 SHA256/SM3 认证握手、各引擎私有的类型与 SQL
+  方言。别名只复用所属线协议的驱动。
 - MCP server、本地 UI、图表、结果落盘目录与清理策略。
 - analytics、查询历史、指标统计。
 - 系统钥匙串（macOS Keychain、libsecret、wincred）、TUI 交互向导、密钥轮换自动化。

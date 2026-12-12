@@ -1,5 +1,20 @@
 # Changelog
 
+## 未发布
+
+- 类型目录新增 12 个协议别名，纯数据，不加驱动、不加依赖、不加 flag：复用 `postgres`
+  驱动的 `timescaledb`、`greenplum`、`gaussdb`、`hologres`、`pgvector`、`redshift`、
+  `questdb`、`polardb-pg`，与复用 `mysql` 驱动的 `databend`、`singlestore`、`vitess`、
+  `polardb`。`datasource add --type` 的帮助由类型目录自动生成；这些别名的 TLS 模式不
+  收窄，仍接受全集。别名只保证线协议这一层，引擎私有的认证握手、类型与 SQL 方言不做
+  适配（例如 GaussDB 默认的 SHA256 认证，`postgres` 驱动不会做这个握手）。
+- 默认端口按官方文档核对：`gaussdb` 8000（华为云 GaussDB 实例默认端口）、`hologres` 80
+  （阿里云 Hologres 实例端口）、`redshift` 5439、`questdb` 8812（PostgreSQL 线协议
+  端口）、`databend` 3307（MySQL 线协议端口）、`vitess` 15306（vtgate 的 MySQL 协议
+  端口）；其余与所属协议的默认端口一致（5432 或 3306）。
+- 类型目录改为严格按名字排序：已有的 `pgsql` 挪到 `pgvector` 之前，`--type` 帮助与
+  「known types」报错里的列出顺序随之变化。既有类型名、驱动、默认端口都没变。
+
 ## 0.2.0 - 2026-12-12
 
 - 新增 SurrealDB 驱动：走 HTTP `/sql` 端点，用标准库 `net/http`，不引 SDK。`--database`
