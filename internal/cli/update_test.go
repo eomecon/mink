@@ -6,13 +6,16 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/eomecon/mink/internal/cli"
@@ -416,5 +419,280 @@ func TestUpdateReadsMirrorAndVersionFromEnvironment(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(bin); string(got) != body {
 		t.Errorf("binary = %q, want the release", got)
+	}
+}
+
+// rewriteTransport sends every request to target's address, keeping the path
+// and query. `mink update` derives hosts from --repo and from the region probe,
+// so a test answers those hosts from a local server instead of asking the CLI
+// to take a base URL it does not need.
+type rewriteTransport struct{ target *url.URL }
+
+func (t rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = t.target.Scheme
+	clone.URL.Host = t.target.Host
+	clone.Host = t.target.Host
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
+// probeFailingTransport refuses the region probe at the transport level — the
+// blocked-host case — and forwards everything else.
+type probeFailingTransport struct{ target *url.URL }
+
+func (t probeFailingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Hostname() == "ipinfo.io" {
+		return nil, errors.New("ipinfo.io is unreachable")
+	}
+	return rewriteTransport{target: t.target}.RoundTrip(req)
+}
+
+// sourceRelease is a release root that also answers the region probe, so a run
+// with no flags can be driven end to end. With api set it serves the Gitee v5
+// shape; otherwise the GitHub redirect.
+type sourceRelease struct {
+	server        *httptest.Server
+	api           bool
+	country       string
+	countryStatus int
+	mu            sync.Mutex
+	hits          map[string]int
+}
+
+func newSourceRelease(t *testing.T, api bool, country string, countryStatus int) *sourceRelease {
+	t.Helper()
+	asset := releaseTarball(t, releaseBinary("9.9.9"))
+	checks := releaseChecksums(releaseAsset(), asset)
+	r := &sourceRelease{api: api, country: country, countryStatus: countryStatus, hits: map[string]int{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		r.hits[req.URL.Path]++
+		r.mu.Unlock()
+		switch req.URL.Path {
+		case "/country":
+			if r.countryStatus != 0 {
+				w.WriteHeader(r.countryStatus)
+				return
+			}
+			fmt.Fprint(w, r.country)
+		case "/api/v5/repos/eomecon/mink/releases/latest":
+			if !r.api {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			fmt.Fprint(w, `{"name":"v9.9.9","tag_name":"v9.9.9"}`)
+		case "/eomecon/mink/releases/latest":
+			http.Redirect(w, req, "/eomecon/mink/releases/tag/v9.9.9", http.StatusFound)
+		case "/eomecon/mink/releases/download/v9.9.9/checksums.txt":
+			fmt.Fprint(w, checks)
+		case "/eomecon/mink/releases/download/v9.9.9/" + releaseAsset():
+			w.Write(asset)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	r.server = httptest.NewServer(mux)
+	t.Cleanup(r.server.Close)
+	return r
+}
+
+// client is a client whose traffic lands on the fake server.
+func (r *sourceRelease) client(t *testing.T) *http.Client {
+	t.Helper()
+	target, err := url.Parse(r.server.URL)
+	if err != nil {
+		t.Fatalf("parse %s: %v", r.server.URL, err)
+	}
+	return &http.Client{Transport: rewriteTransport{target: target}}
+}
+
+func (r *sourceRelease) hit(path string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hits[path]
+}
+
+func TestUpdateRejectsUnknownRepo(t *testing.T) {
+	// No server is injected: an unknown --repo must be refused before anything
+	// is fetched, so this test stays offline even without a fake.
+	app, out, _ := updateApp(t, "1.0.0", fakeBinary(t))
+	if code := app.Run([]string{"update", "--check", "--repo", "svn"}); code == 0 {
+		t.Fatalf("exit = 0, want the unknown repo refused\n%s", out.String())
+	}
+	failure := envelope(t, out.String())["error"].(map[string]any)
+	if failure["code"] != "invalid_argument" {
+		t.Errorf("code = %v, want invalid_argument", failure["code"])
+	}
+	message := failure["message"].(string)
+	for _, want := range []string{"github, gitee, gitcode"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("message = %q, want it to list %q", message, want)
+		}
+	}
+}
+
+func TestUpdateRejectsRepoWithBaseURL(t *testing.T) {
+	app, out, _ := updateApp(t, "1.0.0", fakeBinary(t))
+	args := []string{"update", "--check", "--repo", "gitee", "--base-url", "https://mirror.example.com/mink"}
+	if code := app.Run(args); code == 0 {
+		t.Fatalf("exit = 0, want the conflict refused\n%s", out.String())
+	}
+	failure := envelope(t, out.String())["error"].(map[string]any)
+	if failure["code"] != "invalid_argument" {
+		t.Errorf("code = %v, want invalid_argument", failure["code"])
+	}
+	message := failure["message"].(string)
+	for _, want := range []string{"--base-url", "--repo", "keep one"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("message = %q, want it to carry %q", message, want)
+		}
+	}
+}
+
+func TestUpdateRejectsRepoWithBaseURLFromEnvironment(t *testing.T) {
+	app, out, _ := updateApp(t, "1.0.0", fakeBinary(t))
+	app.LookupEnv = func(name string) (string, bool) {
+		if name == "MINK_BASE_URL" {
+			return "https://mirror.example.com/mink", true
+		}
+		return "", false
+	}
+	if code := app.Run([]string{"update", "--check", "--repo", "gitee"}); code == 0 {
+		t.Fatalf("exit = 0, want the conflict refused\n%s", out.String())
+	}
+	failure := envelope(t, out.String())["error"].(map[string]any)
+	if failure["code"] != "invalid_argument" {
+		t.Errorf("code = %v, want invalid_argument", failure["code"])
+	}
+	if message := failure["message"].(string); !strings.Contains(message, "MINK_BASE_URL") || !strings.Contains(message, "--repo") {
+		t.Errorf("message = %q, want it to name both sources", message)
+	}
+}
+
+func TestUpdateInstallsFromNamedRepo(t *testing.T) {
+	r := newSourceRelease(t, true, "US", 0)
+	bin := fakeBinary(t)
+
+	app, out, errBuf := updateApp(t, "1.0.0", bin)
+	app.HTTPClient = r.client(t)
+	if code := app.Run([]string{"update", "--repo", "gitee"}); code != 0 {
+		t.Fatalf("exit = %d\n%s%s", code, out.String(), errBuf.String())
+	}
+	data := envelope(t, out.String())["data"].(map[string]any)
+	want := "https://gitee.com/eomecon/mink"
+	if data["source"] != want {
+		t.Errorf("source = %v, want %s", data["source"], want)
+	}
+	if data["target"] != "9.9.9" || data["asset"] != releaseAsset() {
+		t.Errorf("data = %v", data)
+	}
+	if data["installed"] != bin {
+		t.Errorf("installed = %v, want %s", data["installed"], bin)
+	}
+	if got, _ := os.ReadFile(bin); string(got) != releaseBinary("9.9.9") {
+		t.Errorf("binary = %q, want the release", got)
+	}
+	// The asset really came from the path source names, through the Gitee v5
+	// API: the probe was skipped and no redirect was asked for.
+	assetPath := strings.TrimPrefix(want, "https://gitee.com") +
+		"/releases/download/v9.9.9/" + releaseAsset()
+	if r.hit(assetPath) != 1 {
+		t.Errorf("asset fetched %d times from %s, want once", r.hit(assetPath), assetPath)
+	}
+	if r.hit("/api/v5/repos/eomecon/mink/releases/latest") != 1 {
+		t.Errorf("v5 API hit %d times, want once", r.hit("/api/v5/repos/eomecon/mink/releases/latest"))
+	}
+	if r.hit("/country") != 0 {
+		t.Errorf("region probed %d times despite --repo, want none", r.hit("/country"))
+	}
+}
+
+func TestUpdateCheckProbesRegionOnce(t *testing.T) {
+	r := newSourceRelease(t, true, "CN", 0)
+
+	app, out, errBuf := updateApp(t, "1.0.0", fakeBinary(t))
+	app.HTTPClient = r.client(t)
+	if code := app.Run([]string{"update", "--check"}); code != 0 {
+		t.Fatalf("exit = %d\n%s%s", code, out.String(), errBuf.String())
+	}
+	data := envelope(t, out.String())["data"].(map[string]any)
+	if data["source"] != "https://gitee.com/eomecon/mink" {
+		t.Errorf("source = %v, want the Gitee root", data["source"])
+	}
+	if data["checked"] != true || data["installed"] != "" {
+		t.Errorf("data = %v, want a report only", data)
+	}
+	if r.hit("/country") != 1 {
+		t.Errorf("region probed %d times, want exactly one", r.hit("/country"))
+	}
+	assetPath := "/eomecon/mink/releases/download/v9.9.9/" + releaseAsset()
+	if r.hit(assetPath) != 0 {
+		t.Errorf("--check fetched the asset %d times, want none", r.hit(assetPath))
+	}
+}
+
+func TestUpdatePicksGiteeInChina(t *testing.T) {
+	r := newSourceRelease(t, true, "CN", 0)
+	bin := fakeBinary(t)
+
+	app, out, errBuf := updateApp(t, "1.0.0", bin)
+	app.HTTPClient = r.client(t)
+	if code := app.Run([]string{"update"}); code != 0 {
+		t.Fatalf("exit = %d\n%s%s", code, out.String(), errBuf.String())
+	}
+	data := envelope(t, out.String())["data"].(map[string]any)
+	if data["source"] != "https://gitee.com/eomecon/mink" {
+		t.Errorf("source = %v, want the Gitee root", data["source"])
+	}
+	if r.hit("/country") != 1 {
+		t.Errorf("region probed %d times, want exactly one", r.hit("/country"))
+	}
+	if r.hit("/api/v5/repos/eomecon/mink/releases/latest") != 1 {
+		t.Errorf("v5 API hit %d times, want once", r.hit("/api/v5/repos/eomecon/mink/releases/latest"))
+	}
+}
+
+func TestUpdateFallsBackToGitHubWhenRegionIsUnknown(t *testing.T) {
+	cases := []struct {
+		name          string
+		country       string
+		countryStatus int
+		probeFails    bool
+	}{
+		{name: "server error", countryStatus: http.StatusServiceUnavailable},
+		{name: "empty body", country: "  \n"},
+		{name: "unreachable", probeFails: true},
+		{name: "outside China", country: "US"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newSourceRelease(t, false, c.country, c.countryStatus)
+			bin := fakeBinary(t)
+
+			app, out, errBuf := updateApp(t, "1.0.0", bin)
+			if c.probeFails {
+				target, err := url.Parse(r.server.URL)
+				if err != nil {
+					t.Fatalf("parse %s: %v", r.server.URL, err)
+				}
+				app.HTTPClient = &http.Client{Transport: probeFailingTransport{target: target}}
+			} else {
+				app.HTTPClient = r.client(t)
+			}
+			if code := app.Run([]string{"update"}); code != 0 {
+				t.Fatalf("exit = %d\n%s%s", code, out.String(), errBuf.String())
+			}
+			data := envelope(t, out.String())["data"].(map[string]any)
+			if data["source"] != "https://github.com/eomecon/mink" {
+				t.Errorf("source = %v, want the GitHub root", data["source"])
+			}
+			if got, _ := os.ReadFile(bin); string(got) != releaseBinary("9.9.9") {
+				t.Errorf("binary = %q, want the release", got)
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("stderr = %q, want a silent fallback", errBuf.String())
+			}
+		})
 	}
 }

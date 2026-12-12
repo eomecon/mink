@@ -84,7 +84,8 @@ type Options struct {
 	BaseURL string
 	// Version is the target version without the leading "v". Empty means the
 	// latest release, which only works against a release root that serves
-	// /releases/latest; a mirror must be paired with an explicit version.
+	// /releases/latest or the Gitee-style v5 API; a plain mirror must be
+	// paired with an explicit version.
 	Version string
 	// Platform selects the asset, formatted "<goos>_<goarch>". Empty means the
 	// running binary's platform.
@@ -117,6 +118,10 @@ type Result struct {
 	UpToDate  bool   `json:"up_to_date"`
 	Downgrade bool   `json:"downgrade"`
 	Checked   bool   `json:"checked"`
+	// Source is the release root this run actually used, after --repo or the
+	// region probe picked one. It names the host the build came from, which
+	// the other fields do not: the asset name is the same on every mirror.
+	Source string `json:"source"`
 }
 
 // Run replaces the binary at executable with the released build of the target
@@ -165,6 +170,7 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 		Target:  target,
 		Asset:   fmt.Sprintf("mink_%s_%s.tar.gz", target, platform),
 		Checked: opts.Check,
+		Source:  base,
 	}
 	if cmp, ok := compareVersions(current, target); ok {
 		switch {
@@ -281,9 +287,20 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 	return res, nil
 }
 
-// latestTag follows the release root's /releases/latest redirect, the same
-// trick install.sh uses, so a plain file mirror does not need an API.
+// latestTag names the newest release of base. Gitee and GitCode publish it in
+// their v5 API; every other host, including a custom mirror, is asked for
+// /releases/latest and the redirect carries the tag, the same trick install.sh
+// uses for GitHub.
 func latestTag(ctx context.Context, client *http.Client, base string) (string, error) {
+	if api, ok := latestAPI(base); ok {
+		return latestFromAPI(ctx, client, api)
+	}
+	return latestFromRedirect(ctx, client, base)
+}
+
+// latestFromRedirect follows the release root's /releases/latest redirect, so a
+// plain file mirror does not need an API.
+func latestFromRedirect(ctx context.Context, client *http.Client, base string) (string, error) {
 	noRedirect := *client
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse

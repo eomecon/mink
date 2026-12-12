@@ -74,13 +74,22 @@ curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitcode
 ```sh
 mink update --check      # 只看当前版本与最新版本，不下载不写盘
 mink update              # 升到最新
+mink update --repo gitee # 指定源：github / gitee / gitcode
 mink update --version 0.3.1
 mink update --version 0.0.9 --allow-downgrade  # 降级要显式同意
 mink update --no-backup  # 不保留旧版
 ```
 
-和 `scripts/install.sh` 认同一套布局：`MINK_BASE_URL` 指向镜像时必须同时给版本
-（镜像没有 "latest" 跳转），可以用 `--version` 或 `MINK_VERSION`。
+`--repo` 选源，和 `scripts/install.sh` 认同一套：`github`、`gitee`、`gitcode`。
+不给 `--repo` 也不给 `--base-url` 时，`mink update` 会请求一次
+`https://ipinfo.io/country`（3 秒超时），`CN` → Gitee，其余 → GitHub；识别失败
+（超时、非 200、空 body、被墙）静默回落 GitHub，不会让升级失败。识别只做一次，
+`--check` 也一样。结果里 `source` 字段给出实际使用的 release 根，方便确认这次升级
+走的是哪个源。
+
+`--base-url`（或 `MINK_BASE_URL`）指向任意镜像，优先级高于 `--repo`；同时给
+`--base-url` 和 `--repo` 会报 `invalid_argument`，不会静默取其一。镜像没有
+"latest" 跳转也没有 Gitee v5 API，必须同时给版本（`--version` 或 `MINK_VERSION`）。
 
 版本按 `X.Y.Z` 比较，带 `-rc1` 这类预发布后缀时低于同号正式版（`1.0.0-rc1 <
 1.0.0`），数字段按数值比较（`0.10.0 > 0.9.0`）。不带 `--version` 时，latest 不比

@@ -1,5 +1,20 @@
 # Changelog
 
+## 未发布
+
+- `mink update` 支持 `--repo github|gitee|gitcode`，和 `scripts/install.sh` 认同一套
+  源。不给 `--repo` 也不给 `--base-url` 时，请求一次 `https://ipinfo.io/country`
+  （3 秒超时），`CN` → Gitee，其余 → GitHub；识别失败（超时、非 200、空 body、被墙）
+  静默回落 GitHub，不会让升级失败。优先级：`--base-url` > `MINK_BASE_URL` > `--repo` >
+  自动识别；同时给 `--base-url`（或 `MINK_BASE_URL`）和 `--repo` 报
+  `invalid_argument`，不静默取其一。
+- `mink update` 的 latest 解析按 host 分支：`github.com` 走原来的 `/releases/latest`
+  302 跳转；`gitee.com` / `gitcode.com` 走 `https://<host>/api/v5/repos/<owner>/<repo>/
+  releases/latest` 并解析 `tag_name`；其它 host（用户自建镜像、httptest）保持现有行为，
+  既有测试和 `--base-url` 用法不受影响。
+- `mink update` 的结果里新增 `source` 字段，给出实际使用的 release 根，方便确认这次
+  升级走的是哪个源。
+
 ## 0.3.1 - 2026-12-12
 
 - 修复 SQL Server 的语句分类：`BEGIN ... END` 块（含 `BEGIN TRY`）不再被当成写语句，
