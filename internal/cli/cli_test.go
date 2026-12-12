@@ -511,11 +511,47 @@ func TestDatasourceAddHelpListsTypes(t *testing.T) {
 		"cockroach (5432)", "cockroachdb (5432)", "crdb (5432)",
 		"yugabyte (5433)", "yugabytedb (5433)", "yb (5433)",
 		"surrealdb (8000)", "ns/db",
+		"timescaledb (5432)", "greenplum (5432)", "gaussdb (8000)", "hologres (80)",
+		"pgvector (5432)", "redshift (5439)", "questdb (8812)", "polardb-pg (5432)",
+		"databend (3307)", "singlestore (3306)", "vitess (15306)", "polardb (3306)",
 		"--password-env", "--tls", "disable, skip-verify, preferred, verify-full",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("help does not mention %q:\n%s", want, stdout)
 		}
+	}
+}
+
+// TestDatasourceAddAcceptsProtocolAliases covers the alias tier end to end:
+// the flag enum, the store and the JSON output all carry the alias unchanged,
+// including a hyphenated name, and the default port comes from the catalogue.
+func TestDatasourceAddAcceptsProtocolAliases(t *testing.T) {
+	cases := []struct {
+		typ  string
+		port float64
+	}{
+		{"polardb-pg", 5432},
+		{"PolarDB-PG", 5432},
+		{"hologres", 80},
+		{"gaussdb", 8000},
+		{"redshift", 5439},
+		{"questdb", 8812},
+		{"databend", 3307},
+		{"vitess", 15306},
+	}
+	for _, tc := range cases {
+		t.Run(tc.typ, func(t *testing.T) {
+			home := t.TempDir()
+			code, stdout, _ := run(t, home, "datasource", "add", "--name", "app",
+				"--type", tc.typ, "--host", "db.internal", "--tls", "preferred")
+			if code != 0 {
+				t.Fatalf("add exit = %d\n%s", code, stdout)
+			}
+			ds := envelope(t, stdout)["data"].(map[string]any)["datasource"].(map[string]any)
+			if ds["type"] != strings.ToLower(tc.typ) || ds["port"] != tc.port || ds["tls"] != "preferred" {
+				t.Errorf("datasource = %v, want type %q port %v", ds, strings.ToLower(tc.typ), tc.port)
+			}
+		})
 	}
 }
 
