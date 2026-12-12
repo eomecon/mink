@@ -1,19 +1,84 @@
 # mink
 
+[![CI](https://github.com/eomecon/mink/actions/workflows/ci.yml/badge.svg)](https://github.com/eomecon/mink/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/eomecon/mink)](https://github.com/eomecon/mink/releases)
+[![Go Reference](https://pkg.go.dev/badge/github.com/eomecon/mink.svg)](https://pkg.go.dev/github.com/eomecon/mink)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-面向 agent 的轻量数据库 CLI，同时是可被 Go 程序 import 的库。支持 SQLite 文件、
-ClickHouse、SurrealDB、Trino、SQL Server（含 Azure SQL），以及两个线协议家族：MySQL 协议
-（MySQL、MariaDB、TiDB、Databend、SingleStore 等）与 PostgreSQL 协议（PostgreSQL、
-CockroachDB、TimescaleDB、Redshift 等）。完整的类型列表与默认端口见[支持矩阵](#支持矩阵)。
+[English](README.en.md)
 
-mink 的消费者是 agent，不是人。所以 `--help` 和输出格式优先于人类手感：每次运行在
-stdout 上只写一个 JSON 对象，进度、警告、提示一律走 stderr，进程退出码等于
-`success` 字段。核心是库（root package `mink`），`cmd/mink` 只是解析参数、按序执行、
-把结果交给 `internal/output` 的薄壳。
+面向 agent 的数据库 CLI 与 Go 库：一条语句一条 JSON，密码不进命令行，可经 SSH 跳板机连库。
 
-对标 [sqlx](https://github.com/OtterMind/sqlx) 的思路，但更轻：不做 worker 按需下载、
-不做发布清单与校验、不做私有 JRE / JDBC 桥、不做本地 UI 与图表、不做 Skill 安装器。
+[安装](#安装) • [30 秒上手](#30-秒上手) • [支持矩阵](#支持矩阵) • [输出契约](#输出契约) • [明确不做](#明确不做)
+
+## 30 秒上手
+
+```sh
+# 1. 安装
+curl -fsSL https://eomecon.com/mink/install.sh | sh
+
+# 2. 建一个本地数据源
+mink datasource add --name local --type sqlite --path ./app.db
+
+# 3. 执行
+mink sql execute --datasource local --command 'select 1 as n'
+```
+
+```json
+{
+  "success": true,
+  "version": 1,
+  "results": [
+    {
+      "stmt": "select 1 as n",
+      "outcome": "rows",
+      "count": 1,
+      "cols": [
+        [
+          "n",
+          "INTEGER",
+          ""
+        ]
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    }
+  ]
+}
+```
+
+## 目录
+
+- [30 秒上手](#30-秒上手)
+- [特性](#特性)
+- [安装](#安装)
+- [支持矩阵](#支持矩阵)
+- [示例](#示例)
+- [真实输出](#真实输出)
+- [输出契约](#输出契约)
+- [执行语义](#执行语义)
+- [数据源](#数据源)
+- [凭据](#凭据)
+- [通过 SSH 跳板机连库](#通过-ssh-跳板机连库)
+- [作为库使用](#作为库使用)
+- [明确不做](#明确不做)
+- [开发](#开发)
+- [发布](#发布)
+- [Security](#security)
+- [Contributing](#contributing)
+- [Maintainers](#maintainers)
+- [许可](#许可)
+
+## 特性
+
+- **一条语句一条 JSON**：stdout 只有一个 JSON 对象，进度走 stderr，退出码等于 `success` 字段。agent 解析零歧义。
+- **密码不进命令行**：只从环境变量或加密凭据库来，不进 argv、不进日志、不进错误信息。
+- **SSH 跳板不改证书校验名**：多级 ProxyJump，证书仍按数据源的真实主机名校验，隧道不降低 TLS。
+- **类型保真**：宽整数、精确小数、无时区时间、嵌套结构都不走样，每个驱动按自己的规则成形。
+- **update 自动选源**：按出口地区从 GitHub、Gitee 或 GitCode 取新版，识别失败静默回落 GitHub。
 
 ## 安装
 
@@ -913,6 +978,28 @@ scripts/upload-release.sh 0.4.0  # GitHub → Gitee → GitCode
 查询参数里会被拒成 401）；GitCode 走 `gc release upload`，所以要先 `gc auth login`
 （没装或没登录时这一步跳过，不影响前两级）。三级都幂等，已存在的 release 和附件跳过，
 可以重复跑。GitHub 用 `gh`，所以要先 `gh auth login`。
+
+## Security
+
+漏洞请私密上报：在 GitHub 上开 [Security Advisory](https://github.com/eomecon/mink/security/advisories/new)，或发邮件到 huyi@juwang.cn。不要在公开 issue 里贴凭据或可复现的攻击细节。
+
+凭据与密码相关的设计取舍见上文「凭据」与「威胁模型边界」。
+
+## Contributing
+
+开发环境、测试命令、提交规范见 [AGENTS.md](AGENTS.md)。
+
+```sh
+go build ./...
+go vet ./...
+go test ./...
+```
+
+单元测试不连真实数据库，本机没有 Docker 也能全绿。集成测试需要设置对应的 `MINK_TEST_*_DSN` 环境变量。
+
+## Maintainers
+
+- [胡毅](https://github.com/hoofor) — 主要维护者
 
 ## 许可
 
