@@ -1,12 +1,13 @@
 #!/bin/sh
-# Install the mink CLI from GitHub or Gitee releases.
+# Install the mink CLI from GitHub, Gitee, or GitCode releases.
 #
 #   curl -fsSL https://eomecon.com/mink/install.sh | sh
 #   curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- v0.0.1
 #   curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee
+#   curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitcode
 #
 # Arguments:
-#   --repo <name>     download source: github (default) or gitee
+#   --repo <name>     download source: github (default), gitee, or gitcode
 #   <version>         release to install, e.g. v0.0.1 (default: the latest release)
 #
 # Environment variables:
@@ -84,8 +85,12 @@ case "$repo_name" in
         owner_repo="eomecon/mink"
         # Gitee base URL will be set after version is known
         ;;
+    gitcode)
+        owner_repo="eomecon/mink"
+        # GitCode base URL will be set after version is known
+        ;;
     *)
-        die "unknown repo: $repo_name (expected: github or gitee)"
+        die "unknown repo: $repo_name (expected: github, gitee, or gitcode)"
         ;;
 esac
 
@@ -112,6 +117,10 @@ if [ -z "$version" ]; then
             # Gitee doesn't have /releases/latest, use API
             version=$(curl -fsSL "https://gitee.com/api/v5/repos/$owner_repo/releases/latest" | sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p')
             ;;
+        gitcode)
+            # GitCode API for latest release
+            version=$(curl -fsSL "https://gitcode.com/api/v5/repos/$owner_repo/releases/latest" | sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p')
+            ;;
     esac
     [ -n "$version" ] || die "no release found for $owner_repo; pass a version, e.g. sh -s -- v0.0.1"
 fi
@@ -131,6 +140,9 @@ if [ -z "$base" ]; then
             ;;
         gitee)
             base="https://gitee.com/$owner_repo/releases/download/v$version"
+            ;;
+        gitcode)
+            base="https://gitcode.com/$owner_repo/releases/download/v$version"
             ;;
     esac
 fi

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Upload release artifacts to GitHub and Gitee
+# Upload release artifacts to GitHub, Gitee, and GitCode
 # Usage: ./scripts/upload-release.sh <version>
 # Example: ./scripts/upload-release.sh 0.3.1
 
@@ -15,6 +15,7 @@ VERSION="$1"
 TAG="v$VERSION"
 DIST_DIR="dist"
 GITEE_REPO="eomecon/mink"
+GITCODE_REPO="eomecon/mink"
 
 if [ ! -d "$DIST_DIR" ]; then
     echo "Error: dist/ directory not found. Run build-release.sh first."
@@ -103,3 +104,42 @@ done
 
 echo ""
 echo "Done: https://gitee.com/$GITEE_REPO/releases/$TAG"
+echo ""
+
+# --- GitCode ---
+echo "=== GitCode ==="
+if ! command -v gc >/dev/null 2>&1; then
+    echo "gc (GitCode CLI) not found; skipping. Install it and run 'gc auth login'."
+    exit 0
+fi
+if ! gc auth status 2>&1 | grep -q 'Logged in'; then
+    echo "gc is not logged in; run 'gc auth login' first. Skipping GitCode."
+    exit 0
+fi
+
+if ! gc release view "$TAG" -R "$GITCODE_REPO" >/dev/null 2>&1; then
+    echo "Release $TAG not found, creating..."
+    gc release create "$TAG" -R "$GITCODE_REPO" --title "mink $VERSION" --notes "$(release_notes)"
+fi
+
+# gc release upload is not idempotent: it fails on a name that already exists,
+# so read the current asset list and upload only what is missing.
+EXISTING_GC=$(gc release view "$TAG" -R "$GITCODE_REPO" --json 2>/dev/null \
+    | grep -o '"name": "[^"]*"' | sed 's/.*: "//;s/"$//' || true)
+
+for f in "$DIST_DIR"/*.tar.gz "$DIST_DIR/checksums.txt"; do
+    name=$(basename "$f")
+    if echo "$EXISTING_GC" | grep -qx "$name"; then
+        echo "  $name (exists, skipped)"
+        continue
+    fi
+    printf '  %s... ' "$name"
+    if gc release upload "$TAG" "$f" -R "$GITCODE_REPO" >/dev/null 2>&1; then
+        echo "OK"
+    else
+        echo "FAILED"
+    fi
+done
+
+echo ""
+echo "Done: https://gitcode.com/$GITCODE_REPO/releases/$TAG"
