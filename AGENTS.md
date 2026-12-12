@@ -235,6 +235,7 @@ go test ./...
   workflow 用 `--notes-file`）；不要用 `--generate-notes` 兜底，段落缺失就让 workflow
   失败，不发没有正文的 release。
 - 本地发版用 `scripts/build-release.sh <版本>` 出 `dist/`，再 `scripts/upload-release.sh
-  <版本>` 同时发 GitHub 与 Gitee 镜像；两个脚本都幂等，重跑不重复建 release、不重复传
+  <版本>` 同时发 GitHub、Gitee 与 GitCode；三个脚本都幂等，重跑不重复建 release、不重复传
   附件。Gitee 令牌取自 `gitee auth` 存的 `~/.config/gitee/credentials.yml`，走
-  `Authorization: token` 头（查询参数形式会 401）；制品内容与 CI 产出一致。
+  `Authorization: token` 头（查询参数形式会 401）；GitCode 走 `gc` CLI（未装或未登录时跳过）。
+  制品内容与 CI 产出一致。

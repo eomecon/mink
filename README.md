@@ -31,6 +31,7 @@ curl -fsSL https://eomecon.com/mink/install.sh | sh
 
 ```sh
 curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee
+curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitcode
 curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo github v0.3.1
 curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- v0.3.1
 ```
@@ -56,11 +57,13 @@ MINK_INSTALL_DIR=$HOME/bin sh <(curl -fsSL https://eomecon.com/mink/install.sh)
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
 
-国内镜像在 [Gitee](https://gitee.com/eomecon/mink/releases) 上有同一批制品。装镜像版用
-`--repo gitee`：
+国内镜像在 [Gitee](https://gitee.com/eomecon/mink/releases) 与
+[GitCode](https://gitcode.com/eomecon/mink/releases) 上有同一批制品。装镜像版用
+`--repo gitee` 或 `--repo gitcode`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/mink/main/scripts/install.sh | sh -s -- --repo gitee
+curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee
+curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitcode
 ```
 
 ### 升级
@@ -853,13 +856,14 @@ scripts/release-notes.sh 0.3.1 some/dir   # 指定制品目录
 
 ```sh
 scripts/build-release.sh 0.3.1   # 写 dist/：四个 tar.gz + checksums.txt
-scripts/upload-release.sh 0.3.1  # 先 GitHub，再 Gitee
+scripts/upload-release.sh 0.3.1  # GitHub → Gitee → GitCode
 ```
 
 `upload-release.sh` 从 `~/.config/gitee/credentials.yml` 取 `gitee auth` 存的令牌，用
 `Authorization: token` 头发给 Gitee 的 `attach_files`（同一令牌放在 `?access_token=`
-查询参数里会被拒成 401）；两级都幂等，已存在的 release 和附件跳过，可以重复跑。
-GitHub 用 `gh`，所以要先 `gh auth login`。
+查询参数里会被拒成 401）；GitCode 走 `gc release upload`，所以要先 `gc auth login`
+（没装或没登录时这一步跳过，不影响前两级）。三级都幂等，已存在的 release 和附件跳过，
+可以重复跑。GitHub 用 `gh`，所以要先 `gh auth login`。
 
 ## 许可
 
