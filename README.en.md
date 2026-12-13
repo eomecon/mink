@@ -162,6 +162,10 @@ Unit tests don't connect to real databases, so they pass locally without Docker.
 
 - [eomecon](https://github.com/eomecon) — primary maintainer
 
+## AI Assistance Notice
+
+This project is developed with AI assistance (code, documentation, tests). Please verify and validate on your own when using it. AI-generated content may contain errors or be incomplete.
+
 ## License
 
 [MIT](LICENSE)
