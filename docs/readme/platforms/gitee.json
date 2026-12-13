@@ -1,0 +1,22 @@
+{
+  "label": "gitee",
+  "forbid_cross": true,
+  "outputs": [
+    {
+      "src": "zh",
+      "file": "docs/readme/out/gitee/README.osc.md",
+      "lang_switch": ""
+    }
+  ],
+  "vars": {
+    "repo_url": "https://gitee.com/eomecon/mink",
+    "clone_url": "https://gitee.com/eomecon/mink.git",
+    "owner_url": "https://gitee.com/eomecon",
+    "security_url": "https://gitee.com/eomecon/mink",
+    "source_note": "交互式运行时会提示选择下载源，默认按地区自动选源。",
+    "repo_examples": "curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee\ncurl -fsSL https://eomecon.com/mink/install.sh | sh -s -- v0.4.0",
+    "security_note": "漏洞请私密上报：发邮件到 eomecono@gmail.com。不要在公开 issue 里贴凭据或可复现的攻击细节。",
+    "mirrors_note": "本站即国内镜像，制品与上游同源。装本站版：\n\n```sh\ncurl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee\n```",
+    "badges": "[![star](https://gitee.com/eomecon/mink/badge/star.svg?theme=dark)](https://gitee.com/eomecon/mink/stargazers)\n[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)"
+  }
+}

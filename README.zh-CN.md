@@ -1,11 +1,13 @@
 # mink
 
+<p align="right">
+  <strong>简体中文</strong> | <a href="README.md">English</a>
+</p>
+
 [![CI](https://github.com/eomecon/mink/actions/workflows/ci.yml/badge.svg)](https://github.com/eomecon/mink/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/eomecon/mink)](https://github.com/eomecon/mink/releases)
 [![Go Reference](https://pkg.go.dev/badge/github.com/eomecon/mink.svg)](https://pkg.go.dev/github.com/eomecon/mink)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
-[English](README.en.md)
 
 面向 agent 的数据库 CLI 与 Go 库：一条语句一条 JSON，密码不进命令行，可经 SSH 跳板机连库。
 
@@ -89,8 +91,7 @@ curl -fsSL https://eomecon.com/mink/install.sh | sh
 ```
 
 脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
-（不可写时退回 `~/.local/bin`）。交互式运行时会提示选择下载源（GitHub 或 Gitee）；管道
-输入时默认 GitHub。
+（不可写时退回 `~/.local/bin`）。交互式运行时会提示选择下载源（GitHub 或 Gitee）；管道输入时默认 GitHub。
 
 指定下载源或版本：
 
@@ -122,9 +123,7 @@ MINK_INSTALL_DIR=$HOME/bin sh <(curl -fsSL https://eomecon.com/mink/install.sh)
 压缩包里是 `mink`、`LICENSE`、`README.md`；`checksums.txt` 是四个包的 SHA-256。纯 Go
 编译，不需要 cgo，也没有运行时依赖。
 
-国内镜像在 [Gitee](https://gitee.com/eomecon/mink/releases) 与
-[GitCode](https://gitcode.com/eomecon/mink/releases) 上有同一批制品。装镜像版用
-`--repo gitee` 或 `--repo gitcode`：
+国内镜像在 [Gitee](https://gitee.com/eomecon/mink/releases) 与 [GitCode](https://gitcode.com/eomecon/mink/releases) 上有同一批制品。装镜像版用 `--repo gitee` 或 `--repo gitcode`：
 
 ```sh
 curl -fsSL https://eomecon.com/mink/install.sh | sh -s -- --repo gitee

@@ -19,3 +19,5 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test ./... -count=1
+      - name: README outputs
+        run: python3 scripts/readme.py --check

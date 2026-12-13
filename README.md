@@ -1,11 +1,13 @@
 # mink
 
+<p align="right">
+  <a href="README.zh-CN.md">简体中文</a> | <strong>English</strong>
+</p>
+
 [![CI](https://github.com/eomecon/mink/actions/workflows/ci.yml/badge.svg)](https://github.com/eomecon/mink/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/eomecon/mink)](https://github.com/eomecon/mink/releases)
 [![Go Reference](https://pkg.go.dev/badge/github.com/eomecon/mink.svg)](https://pkg.go.dev/github.com/eomecon/mink)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
-[中文](README.md)
 
 A database CLI and Go library for agents: one statement, one JSON object. Passwords never touch the command line. SSH tunneling built in.
 
